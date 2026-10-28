@@ -267,7 +267,7 @@ class Workflow {
         const checkpoint = continuation.checkpoint;
         const snapshot = await this.snapshot(run.workspaceRoot, signal);
         const materialSource = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
-        const gateReusable = this.reusableGate(run,snapshot) && (!run.testGate.materialSourceIdentity || run.testGate.materialSourceIdentity === materialSource.snapshot);
+        const gateReusable = this.reusableGate(run,snapshot) && materials.gateMatches(run.testGate,materialSource);
         const trustedPhase = checkpoint?.version === 1 && checkpoint.round === run.round && checkpoint.phase === phase;
         // Old DEV records still need developer finalization. Uncertain review evidence is retested.
         run.phase = ['TEST', 'REVIEW', 'TARGET_REVIEW', 'DECIDE', 'COMPLETE'].includes(phase) ||
@@ -411,10 +411,16 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
             if (before.workspaceKey !== run.workspaceKey) throw new Error('REVIEW_BASELINE_WORKSPACE_MISMATCH');
         }
         const current = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
-        if (gate.materialSourceIdentity && gate.materialSourceIdentity !== current.snapshot) throw new Error('SOURCE_CHANGED_AFTER_TEST');
+        if (!materials.gateMatches(gate,current)) throw new Error('SOURCE_CHANGED_AFTER_TEST');
         if (await this.snapshot(run.workspaceRoot,signal) !== snapshot) throw new Error('SOURCE_CHANGED_AFTER_TEST');
+        let changeProvenance=null;
+        if(run.changeEvidence?.artifact) {
+            const bytes=fs.readFileSync(this.store.file('runs',run.id,run.changeEvidence.artifact));
+            changeProvenance={artifact:run.changeEvidence.artifact,sha256:hash(bytes),bytes:bytes.length,available:run.changeEvidence.available,
+                supplied:'Full current selected source inline with file-level baseline/current digests. Original HEAD diff retained as artifact, not supplied inline; before-lines were not supplied for review.',limitations:run.changeEvidence.limitations};
+        }
         const material = await materials.prepare({workspace:run.workspaceRoot,before,current,config:run.config.reviewMaterials,
-            gate,evidence,snapshot,signal,basePrompt:basePrompt(),endInstructions,requiredPaths:run.materialScopePaths||[],testScopePaths:run.materialTestScopePaths||null});
+            gate,evidence,snapshot,signal,basePrompt:basePrompt(),endInstructions,changeProvenance,requiredPaths:run.materialScopePaths||[],testScopePaths:run.materialTestScopePaths||null});
         run.materialScopePaths=material.manifest.coverage.mandatoryPaths;
         run.materialTestScopePaths=material.manifest.coverage.testScopePaths;
         if (await this.snapshot(run.workspaceRoot,signal) !== snapshot) throw new Error('SOURCE_CHANGED_DURING_MATERIALS');
@@ -625,7 +631,7 @@ Return ONLY JSON {"summary":"changes and validation","needsDecision":false,"fixe
                     fs.writeFileSync(this.store.file('runs', run.id, testArtifact), output);
                     run.testGate = { status: result.code === 0 && !sourceChanged ? 'PASS' : 'FAIL', exitCode: result.code,
                         artifact:testArtifact, evidenceDigest:hash(output), truncated:output.length>16000, beforeSnapshot:before, snapshot: after, command: run.config.verifyCommand, output: output.slice(-16000), at: now(),
-                        sourceChanged, materialSourceIdentity:materialAfter.snapshot };
+                        sourceChanged, materialSourceIdentity:materialAfter.snapshot,materialPolicyVersion:materials.VERSION };
                     if (run.currentDevSubmission) run.currentDevSubmission.testGateStatus = run.testGate.status;
                     // On the initial audit and on recovery, always inspect before allowing a mutation.
                     if (run.testGate.status !== 'PASS' && !(run.mode === 'audit' && !run.lastReview) && !run.resumeFrom) {
@@ -701,7 +707,7 @@ Return ONLY JSON {"summary":"checks and limitations","verifications":[{"id":"BUG
                 if (run.phase === 'DECIDE') {
                     const { clean, needsDecision, noProgress, summary, snapshot: before } = run.pendingReviewDecision;
                     if (before !== await this.snapshot(run.workspaceRoot, signal) || !this.reusableGate(run,before) ||
-                        (run.testGate.materialSourceIdentity && run.testGate.materialSourceIdentity !== (await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths)).snapshot)) {
+                        !materials.gateMatches(run.testGate,await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths))) {
                         run.cleanRounds = 0; run.phase = 'TEST'; this.save(run, 'decision_source_changed'); continue;
                     }
                     if (signal.aborted) throw new Error('RUN_CANCELLED');

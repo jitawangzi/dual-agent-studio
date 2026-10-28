@@ -15,6 +15,56 @@ function create(e,f,extra={}){write(f,'other.js','module.exports=2;\n');return e
 async function finish(e,r){e.launch(r);await e.active.promise;return e.store.read('runs',r.id);}
 async function prepare(f,config={},extra={}){return M.prepare({workspace:f.workspace,config,gate:{artifact:'test.txt'},evidence:'TEST EVIDENCE',basePrompt:'STRICT JSON\nTEST EVIDENCE',endInstructions:'STRICT JSON END',snapshot:'fixture',...extra});}
 
+function broadFramework(f) {
+    const roots=[];
+    for(let i=0;i<21;i++) {
+        const file=`src/main/java/task/Root${i}.java`;roots.push(file);
+        write(f,file,'package task; '+Array.from({length:i===0?153:0},(_,j)=>`import context.Helper${j};`).join('\n')+'\nclass Root'+i+' {}\n');
+    }
+    for(let i=0;i<153;i++)write(f,`src/main/java/context/Helper${i}.java`,'package context; '+Array.from({length:i===0?650:0},(_,j)=>`import deep.Leaf${j};`).join('\n')+'\nclass Helper'+i+' {}\n');
+    for(let i=0;i<650;i++)write(f,`src/main/java/deep/Leaf${i}.java`,'package deep; class Leaf'+i+' {}\n');
+    return roots;
+}
+test('broad core packaging bounds repeated inventory and frontier overhead without dropping source or metadata',async t=>{
+    const f=createFixture(t),roots=broadFramework(f);
+    const m=await prepare(f,{paths:roots},{basePrompt:'Required bounded task instructions.\n'.repeat(800)});
+    assert(m.manifest.complete,JSON.stringify(m.manifest.gaps));assert.equal(m.manifest.files.length,174);
+    assert(m.parts.every(p=>p.prompt.length<=150000));assert(m.manifest.contextFrontier.length>=350);
+    const all=m.parts.flatMap(p=>rows(p.prompt));
+    for(const file of m.manifest.files)assert.deepEqual(all.filter(c=>c.path===file.path).flatMap(c=>c.lines),fs.readFileSync(path.join(f.workspace,file.path),'utf8').split(/\r\n|\n|\r/));
+    const records=m.parts.flatMap(p=>p.prompt.split('\n').filter(l=>l.startsWith('CONTEXT_FRONTIER_DATA ')).flatMap(l=>JSON.parse(l.slice(22)).entries));
+    assert.deepEqual(records,m.manifest.contextFrontier.concat(m.manifest.externalReferences));
+    assert.deepEqual(await prepare(f,{paths:roots},{basePrompt:'Required bounded task instructions.\n'.repeat(800)}),m);
+});
+
+test('large fixed-base broad framework full Workflow resumes exact source and metadata receipts in the same native session',async t=>{
+    const f=createFixture(t),roots=broadFramework(f);let tests=0,calls=0;
+    const requests=[];
+    const e=engine(f,async req=>{requests.push(req);calls++;if(calls===2)throw Error('PROVIDER_INVALID_ARGUMENT_400');return answer(req);},
+        {command:async()=>{tests++;return {code:0,stdout:'PASS broad framework actual fixture gate',stderr:''};}});
+    const r=create(e,f,{taskPrompt:'Required framework acceptance.\n'.repeat(850),reviewMaterials:{paths:roots}});
+    const failed=await finish(e,r);assert.equal(failed.status,'FAILED',failed.error);assert.equal(tests,1);
+    const raw=fs.readFileSync(f.store.file('runs',r.id,failed.reviewMaterials.artifact)),material=JSON.parse(raw);
+    assert(material.manifest.complete,JSON.stringify(material.manifest.gaps));assert.equal(material.manifest.files.length,174);
+    assert(material.parts.length>1);assert.equal(failed.materialReviewProgress.parts.length,1);
+    assert.equal(failed.history.length,0);
+    const store=new RunStore(f.store.root),continued=[];
+    const fresh=new Workflow(store,{command:async()=>{throw Error('GATE_MUST_NOT_REPLAY');},agent:async req=>{
+        continued.push(req);assert.equal(req.sessionId,failed.reviewSessionId);assert.equal(req.requireSessionContinuation,true);return answer(req);
+    }});
+    for(let i=0;i<2;i++)assert.equal(JSON.stringify(await fresh.prepareReviewMaterials(failed,failed.testGate.snapshot,new AbortController().signal,()=>fresh.reviewPrompt(failed,failed.testGate.snapshot)),null,2),raw.toString());
+    fresh.resume(r.id);await fresh.active.promise;const saved=store.read('runs',r.id);
+    assert.equal(saved.status,'APPROVED',saved.error);assert.equal(tests,1);assert.equal(continued[0].prompt,requests[1].prompt);
+    assert.deepEqual(saved.reviewMaterials,failed.reviewMaterials);assert.equal(saved.materialReviewProgress.parts.length,material.parts.length);
+    const P=require('../engine/review-packages');
+    for(let i=0;i<material.parts.length;i++) {
+        const part=material.parts[i],entry=saved.materialReviewProgress.parts.find(p=>p.id===part.id);
+        P.validateReceipt(JSON.parse(fs.readFileSync(store.file('runs',r.id,entry.artifact))),material.manifest,part);
+        const missing=JSON.parse(fs.readFileSync(store.file('runs',r.id,entry.artifact)));missing.materialPart.coverage.pop();
+        assert.throws(()=>P.validateReceipt(missing,material.manifest,part),/COVERAGE_MISSING/);
+    }
+});
+
 test('navigation is auditable optional context; precise test relevance avoids composition-root fanout and unresolved unrelated tests',async t=>{
     const f=createFixture(t);
     write(f,'README.md','[old results](docs/old.md) [runtime](.studio/log.json)\n');
@@ -283,15 +333,14 @@ test('JS task roots and explicit broad-barrel tests retain mandatory files while
     assert(m.manifest.coverage.mandatoryPaths.includes('tests/selected.test.js'));
 });
 
-test('multipart frontier metadata accompanies each supplied source and retains every declared deeper edge',async t=>{
+test('multipart frontier metadata is transported once with exact receipts and retains every declared deeper edge',async t=>{
     const f=createFixture(t);write(f,'app.js',"require('./context-a');");write(f,'other.js',"require('./context-b');");
     for(const name of ['a','b']){write(f,`context-${name}.js`,Array.from({length:12},(_,i)=>`require('./${name}${i}');`).join('\n'));for(let i=0;i<12;i++)write(f,`${name}${i}.js`,'module.exports=1;');}
     const m=await prepare(f,{paths:['app.js','other.js'],maxFiles:1});assert(m.manifest.complete);assert(m.parts.length>1);
     const all=[];
     for(const part of m.parts){
-        const files=new Set(rows(part.prompt).map(r=>r.path));
-        const declared=JSON.parse(part.prompt.split('\n').find(l=>l.startsWith('CONTEXT_FRONTIER_DATA ')).slice(22));
-        assert(declared.every(r=>files.has(r.from)));all.push(...declared);
+        const declared=part.prompt.split('\n').filter(l=>l.startsWith('CONTEXT_FRONTIER_DATA ')).map(l=>JSON.parse(l.slice(22)));
+        for(const chunk of declared){assert(part.coverage.includes(chunk.id));all.push(...chunk.entries);}
         assert(part.prompt.length<=150000);
     }
     assert.deepEqual(all,m.manifest.contextFrontier);assert.equal(all.length,24);

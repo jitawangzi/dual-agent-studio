@@ -6,13 +6,14 @@ const { TextDecoder } = require('util');
 const { hash, workspaceKey, atomicJson } = require('./run-store');
 const { compareManifests } = require('./source-manifest');
 
-const VERSION = 3;
+const VERSION = 4;
 const CONTEXT_DEPTH = 1;
 const { packageSources } = require('./review-packages');
 const LIMITS = { maxPromptChars: 150000, maxFileChars: 65000, maxFiles: 80 };
 const DIRS = /^(?:\.git|\.studio|\.ai-workspace|\.codex|\.agents|\.aws|\.ssh|node_modules|vendor|target|build|dist|out|coverage|logs?|sessions?|runtime|owners?|ownership|permissions?|\.venv|venv|__pycache__|\.gradle|\.idea|\.next)$/i;
 const SECRET = /(?:^|[/. _-])(?:credentials?|secrets?|private|jdbc|keystore|truststore|id_rsa|id_ed25519|owners?|ownership|permissions?)(?:[/. _-]|$)|(?:^|\/)\.env(?:[./_-]|$)|\.(?:pem|key|p12|pfx|jks|keystore)$/i;
-const TEXT = /\.(?:[cm]?jsx?|tsx?|java|kt|kts|py|go|rs|c|h|cpp|hpp|cs|rb|php|ps1|psm1|sh|bat|cmd|html|css|scss|md|txt|json|xml|ya?ml|toml|properties|sql|graphql|csv|snap)$/i;
+const TEXT = /\.(?:[cm]?jsx?|tsx?|java|proto|kt|kts|py|go|rs|c|h|cpp|hpp|cs|rb|php|ps1|psm1|sh|bat|cmd|html|css|scss|md|txt|json|xml|ya?ml|toml|properties|sql|graphql|csv|snap)$/i;
+const runtimeConfiguration = file => /(?:^|\/)(?:env(?:[._-][^/]*)?\.properties|log4j2(?:[._-][^/]*)?\.xml|logback(?:[._-][^/]*)?\.xml)$/i.test(file);
 const RUNTIME_RECORD = /(?:^|\/)(?:projects\.json|review-mailbox\.json.*|requirement-discussion\.json.*|(?:[^/]*[._-])?(?:logs?|sessions?|runtime|registry|checkpoint)(?:[._-][^/]*)?\.(?:jsonl?|txt|log))$/i;
 const sort = values => [...values].sort();
 const HASH_FILE_BYTES = 4 * 1024 * 1024;
@@ -76,7 +77,7 @@ function safeFile(root, file) {
     return actual;
 }
 async function manifest(workspace, signal, explicitPaths = []) {
-    const root = fs.realpathSync(workspace), entries = [];
+    const root = fs.realpathSync(workspace), entries = [], legacyEntries = [];
     let directories = 0, hashedBytes = 0;
     function walk(dir, depth) {
         if (depth > 32 || ++directories > 10000) throw new Error('MATERIAL_DEPTH_OR_DIRECTORY_LIMIT');
@@ -117,6 +118,9 @@ async function manifest(workspace, signal, explicitPaths = []) {
                 entry.sha256 = digest.digest('hex');
             }
             entries.push(entry);
+            // Exact v3 hashing projection lets an unchanged historical gate be
+            // reused. The strong workflow snapshot also covers these proto bytes.
+            legacyEntries.push(/\.proto$/i.test(file) && !denied(file) ? {...entry,sha256:null,reason:'UNSUPPORTED_OR_BINARY_TYPE',metadata:`${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`} : entry);
         }
     }
     walk('', 0);
@@ -127,11 +131,18 @@ async function manifest(workspace, signal, explicitPaths = []) {
         else entries.push({path:file,kind:'file',mode:stat.mode,size:stat.size,sha256:hash(fs.readFileSync(actual))});
     }
     entries.sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
-    return { version:VERSION, workspaceKey:workspaceKey(root), entries, complete:true, snapshot:hash(JSON.stringify(entries)) };
+    const legacyMap=new Map(legacyEntries.map(e=>[e.path,e]));
+    const legacy=entries.map(e=>legacyMap.get(e.path)||e);
+    return { version:VERSION, workspaceKey:workspaceKey(root), entries, complete:true, snapshot:hash(JSON.stringify(entries)),legacySnapshot:hash(JSON.stringify(legacy)) };
+}
+function gateMatches(gate, current) {
+    return !gate.materialSourceIdentity || gate.materialSourceIdentity===current.snapshot ||
+        (!gate.materialPolicyVersion && gate.materialSourceIdentity===current.legacySnapshot);
 }
 function same(a, b) { return a.snapshot === b.snapshot && a.workspaceKey === b.workspaceKey; }
 function content(root, entry, config) {
     if (entry.reason) throw new Error(entry.reason);
+    if(runtimeConfiguration(entry.path) && !/(?:^|\/)(?:tests?|fixtures?|examples?)\//i.test(entry.path))throw new Error('RUNTIME_CONFIG');
     const bytes = fs.readFileSync(safeFile(root, entry.path));
     if (hash(bytes) !== entry.sha256) throw new Error('SOURCE_CHANGED_DURING_MATERIALS');
     if (bytes.includes(0)) throw new Error('BINARY_CONTENT');
@@ -243,7 +254,12 @@ function tokens(text) {
 function dependencies(file, text, entries) {
     const found = new Set(), fixtures = new Set(), gaps = [], external = [];
     const code=tokens(text), at=i=>code[i]?.value;
-    const resolve = (raw, bases, fixture = false) => {
+    const packageAt=code.findIndex(t=>t.value==='package');
+    let javaPackage='';if(/\.java$/.test(file))for(let i=packageAt+1;packageAt>=0&&i<code.length&&at(i)!==';';i++)javaPackage+=at(i);
+    const resolve = (raw, bases, fixture = false, resourceKind = 'STATIC_FILESYSTEM_READ') => {
+        if(fixture && runtimeConfiguration(raw) && !/(?:^|\/)(?:tests?|fixtures?)\//i.test(file)) {
+            external.push({path:file,reference:raw,resourceKind,candidates:bases.map(target=>({path:target,present:entries.has(target)})),reason:'RUNTIME_CONFIGURATION_UNVERIFIED',coverage:'NOT_SUPPLIED',boundary:'Only declared module/package candidates checked; runtime classpath, jars and filesystem overrides are unverified. No runtime lookup or credentials acquired.'});return;
+        }
         const matches = sort(new Set(bases.filter(p => entries.has(p))));
         if (matches.length === 1) { found.add(matches[0]); if(fixture)fixtures.add(matches[0]); }
         else gaps.push({ path:file, reference:raw, reason:matches.length ? 'AMBIGUOUS_LOCAL_DEPENDENCY' : 'UNRESOLVED_LOCAL_DEPENDENCY',...(fixture?{requiredFixture:true}:{}) });
@@ -264,8 +280,7 @@ function dependencies(file, text, entries) {
         }
     }
     if (/\.java$/.test(file)) {
-        const packageAt=code.findIndex(t=>t.value==='package');
-        let pkg=''; for(let i=packageAt+1;packageAt>=0&&i<code.length&&at(i)!==';';i++)pkg+=at(i);
+        const pkg=javaPackage;
         for (let i=0;i<code.length;i++) {
             if(at(i)!=='import')continue;
             let imported='';for(let j=i+1;j<code.length&&at(j)!==';';j++)imported+=at(j);
@@ -297,6 +312,12 @@ function dependencies(file, text, entries) {
         if (pkg) for (const p of entries.keys()) if (p !== file && path.posix.dirname(p) === path.posix.dirname(file) && /\.java$/.test(p) &&
             words.has(path.posix.basename(p, '.java'))) found.add(p);
     }
+    if(/\.proto$/.test(file))for(let i=0;i<code.length;i++)if(at(i)==='import') {
+        const j=['public','weak'].includes(at(i+1))?i+2:i+1;
+        if(code[j]?.kind!=='string'){gaps.push({path:file,reference:'import(dynamic)',reason:'UNRESOLVED_PROTO_IMPORT'});continue;}
+        if(at(j).startsWith('google/protobuf/'))external.push({path:file,reference:at(j),reason:'EXTERNAL_PROTO_IMPORT_NOT_COPIED'});
+        else resolve(at(j),[path.posix.normalize(path.posix.join(path.posix.dirname(file),at(j)))]);
+    }
     // Literal file reads only; writing a fixture does not imply it exists yet.
     for(let i=0;i<code.length;i++) {
         if(['readFile','readFileSync','open','openSync'].includes(at(i))&&at(i+1)==='('&&code[i+2]?.kind==='string') {
@@ -313,11 +334,18 @@ function dependencies(file, text, entries) {
                 }
             }
         }
-        if(['getResourceAsStream','getResource'].includes(at(i))&&at(i+1)==='('&&code[i+2]?.kind==='string') {
+        if(['getResourceAsStream','getResource'].includes(at(i))&&at(i+1)==='(') {
+            const literal=code[i+2]?.kind==='string';
+            if(!literal||at(i+3)!==')'||/[\\/]$/.test(at(i+2))) {
+                external.push({path:file,reference:literal?at(i+2):at(i)+'(dynamic)',reason:literal?'DYNAMIC_RESOURCE_PREFIX_UNVERIFIED':'DYNAMIC_RESOURCE_REFERENCE_UNVERIFIED',coverage:'NOT_SUPPLIED',boundary:'Directory prefix or computed resource; no specific static fixture can be inferred.'});continue;
+            }
             const raw=at(i+2).replace(/^\//,'');
             const moduleRoot=file.includes('/src/')?file.slice(0,file.indexOf('/src/')+1):'';
-            resolve(at(i+2),[path.posix.join(moduleRoot,'src/test/resources',raw),path.posix.join(moduleRoot,'src/main/resources',raw),path.posix.join(path.posix.dirname(file),raw)],true);
+            const classRelative=!at(i+2).startsWith('/')&&(at(i-2)==='class'||(at(i-2)===')'&&at(i-3)==='('&&at(i-4)==='getClass'));
+            const resource=classRelative?path.posix.join(javaPackage.replace(/\./g,'/'),raw):raw;
+            resolve(at(i+2),[path.posix.join(moduleRoot,'src/test/resources',resource),path.posix.join(moduleRoot,'src/main/resources',resource),path.posix.join(path.posix.dirname(file),raw)],true,classRelative?'JAVA_CLASS_RELATIVE_RESOURCE':'JAVA_CLASSPATH_RESOURCE');
         }
+        if(/\.java$/.test(file) && at(i)==='new'&&at(i+1)==='File'&&at(i+2)==='('&&code[i+3]?.kind!=='string')external.push({path:file,reference:'new File(dynamic)',reason:'DYNAMIC_FILESYSTEM_RESOURCE_UNVERIFIED',coverage:'NOT_SUPPLIED',boundary:'Runtime filesystem path; no deployment file acquired.'});
     }
     // Executable PowerShell dot-sourcing is runtime source, unlike Markdown
     // navigation. Do not resolve arbitrary Join-Path runtime/session outputs.
@@ -334,12 +362,20 @@ function dependencies(file, text, entries) {
     return { paths:sort(found), fixtures:sort(fixtures), gaps, external };
 }
 
-async function prepare({ workspace, before, current, config:input, gate, evidence, basePrompt, endInstructions, snapshot, signal, requiredPaths = [], testScopePaths = null }) {
+async function prepare({ workspace, before, current, config:input, gate, evidence, basePrompt, endInstructions, snapshot, signal, changeProvenance = null, requiredPaths = [], testScopePaths = null }) {
     const config = options(input), root = fs.realpathSync(workspace);
     const start = await manifest(root, signal, config.paths);
     if (current && !same(current,start)) throw new Error('SOURCE_CHANGED_DURING_MATERIALS');
     const map = new Map(start.entries.map(e => [e.path,e]));
-    const changes = before ? compareManifests(before,start) : null;
+    // v3 did not hash proto files, but recorded size and timestamps. Preserve
+    // unchanged historical attribution without labeling every contract changed.
+    const comparisonBefore=before && before.version<4 ? {...before,entries:before.entries.map(e=>{
+        if(e.reason!=='UNSUPPORTED_OR_BINARY_TYPE'||!/\.proto$/i.test(e.path))return e;
+        const target=map.get(e.path);if(!target)return e;
+        const stat=fs.statSync(safeFile(root,e.path));
+        return e.metadata===`${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`?{...target}:e;
+    })}:before;
+    const changes = before ? compareManifests(comparisonBefore,start) : null;
     // Denied entries have metadata rather than secret digests. Changes are still visible.
     if (before) for (const e of start.entries) if (e.reason && JSON.stringify(before.entries.find(b=>b.path===e.path)) !== JSON.stringify(e) && !changes.modified.includes(e.path) && !changes.added.includes(e.path)) changes.modified.push(e.path);
     const changed = changes ? sort(new Set([...changes.added,...changes.modified,...changes.deleted])) : [];
@@ -399,6 +435,7 @@ async function prepare({ workspace, before, current, config:input, gate, evidenc
     // FIFO ensures every task root/test is processed before its direct context.
     const queue=[...mandatoryPaths];
     const consumed = new Set();
+    const generatedHeaders=new Map();
     while (consumed.size < requested.size) {
         const file = queue.shift();
         consumed.add(file);
@@ -412,6 +449,26 @@ async function prepare({ workspace, before, current, config:input, gate, evidenc
             const depth=depths.get(file);
             for (const dep of resolved.paths) {
                 const fixture=resolved.fixtures.includes(dep);
+                // Only proven protoc output with a unique safe canonical contract
+                // may form this frontier. Changed, explicit and retained paths
+                // were queued as mandatory before any context is traversed.
+                if(!fixture && !requested.has(dep) && /\.java$/.test(dep)) {
+                    const generated=map.get(dep);
+                    if(generated?.sha256) {
+                        if(!generatedHeaders.has(dep)) {
+                            const fd=fs.openSync(safeFile(root,dep),'r'),prefix=Buffer.alloc(512);let length;
+                            try{length=fs.readSync(fd,prefix,0,prefix.length,0);}finally{fs.closeSync(fd);}
+                            generatedHeaders.set(dep,/^\/\/ Generated by the protocol buffer compiler\.\s+DO NOT EDIT!\r?\n\/\/ source: ([A-Za-z0-9_./-]+\.proto)\r?\n/.exec(prefix.subarray(0,length).toString('utf8')));
+                        }
+                        const header=generatedHeaders.get(dep);
+                        if(header) {
+                            const contracts=[...map.values()].filter(e=>e.sha256 && !e.reason && (e.path===header[1]||e.path.endsWith('/'+header[1])));
+                            if(contracts.length===1) {
+                                contextFrontier.push({from:file,to:dep,depth:depth+1,reason:'UNCHANGED_GENERATED_PROTOBUF_CONTEXT',coverage:'NOT_SUPPLIED_UNLESS_SELECTED',sha256:generated.sha256,size:generated.size,provenance:'Exact protoc header and unique workspace contract; reproducibility/build equivalence not executed or certified.',canonicalContract:{path:contracts[0].path,sha256:contracts[0].sha256,coverage:'NOT_SUPPLIED_UNLESS_SELECTED'},supplementPath:dep});continue;
+                            }
+                        }
+                    }
+                }
                 if(depth < CONTEXT_DEPTH || fixture || requested.has(dep)) {
                     requiredReferences.push({from:file,to:dep,reason:fixture?'DIRECT_REQUIRED_FIXTURE':'DIRECT_LOCAL_DEPENDENCY',depth:depth+1});
                     if (!requested.has(dep)) {
@@ -425,9 +482,9 @@ async function prepare({ workspace, before, current, config:input, gate, evidenc
                 if(gap.requiredFixture)gaps.push(gap);
                 else contextFrontier.push({...gap,from:file,depth:depth+1,reason:'UNRESOLVED_DEEPER_CONTEXT',resolutionReason:gap.reason,coverage:'UNRESOLVED_NOT_CERTIFIED',action:'Select the required enclosing source path; unresolved direct task and required fixture references remain blocking.'});
             }
-            externalReferences.push(...resolved.external);
+            externalReferences.push(...resolved.external.map(r=>({coverage:'NOT_SUPPLIED',...r})));
             const lines = text.split(/\r\n|\n|\r/);
-            sources.push({path:file,sha256:e.sha256,lines});
+            sources.push({path:file,sha256:e.sha256,lines,lineEndings:[...(text.match(/\r\n|\n|\r/g)||[]),'']});
             item.ranges = [{startLine:1,endLine:lines.length}]; item.status = 'SUPPLIED';
         } catch (error) {
             if (/SOURCE_CHANGED/.test(error.message)) throw error;
@@ -439,10 +496,10 @@ async function prepare({ workspace, before, current, config:input, gate, evidenc
     const final = await manifest(root,signal,config.paths);
     if (!same(start,final)) throw new Error('SOURCE_CHANGED_DURING_MATERIALS');
     const binding = {version:VERSION,workspaceKey:start.workspaceKey,snapshot,sourceIdentity:start.snapshot,configIdentity:hash(JSON.stringify(config)),
-        gateIdentity:hash(JSON.stringify(gate)),evidenceDigest:hash(evidence),instructionsIdentity:hash(basePrompt + endInstructions),baselineIdentity:before?.snapshot||null};
-    const result = {version:VERSION,binding,selectionMode,changedFiles:changed,renameCandidates:changes?.renameCandidates||[],files,gaps,externalReferences,requiredReferences,testSelection,contextFrontier,coverage:{mandatoryPaths,testScopePaths:relevanceRoots,contextDepth:CONTEXT_DEPTH,policy:'TASK_ROOTS_AND_RELEVANT_TESTS_PLUS_DIRECT_CONTEXT_AND_REQUIRED_FIXTURES',meaning:'Complete transport of selected task scope; deeper context and whole-project semantics are not certified. Reviewer must request specific paths when necessary.'},complete:gaps.length===0,
+        gateIdentity:hash(JSON.stringify(gate)),evidenceDigest:hash(evidence),instructionsIdentity:hash(basePrompt + endInstructions),baselineIdentity:before?.snapshot||null,changeProvenanceIdentity:hash(JSON.stringify(changeProvenance))};
+    const result = {version:VERSION,binding,changeProvenance,selectionMode,changedFiles:changed,renameCandidates:changes?.renameCandidates||[],files,gaps,externalReferences,requiredReferences,testSelection,contextFrontier,coverage:{mandatoryPaths,testScopePaths:relevanceRoots,contextDepth:CONTEXT_DEPTH,policy:'TASK_ROOTS_AND_RELEVANT_TESTS_PLUS_DIRECT_SEMANTIC_CONTEXT_REQUIRED_FIXTURES_AND_GENERATED_CONTRACT_FRONTIER',meaning:'Complete transport of declared task scope; unchanged generated contracts, deeper dependencies and runtime configuration may be NOT_SUPPLIED frontier. Whole-project semantics are not certified. Reviewer must request specific safe paths when necessary.'},complete:gaps.length===0,
         evidence:{artifact:gate.artifact,sha256:hash(evidence),chars:evidence.length,suppliedRange:{start:Math.max(0,evidence.length-16000),end:evidence.length},truncated:evidence.length>16000},
-        exclusions:'Only JVM source log packages bypass log directory exclusion; no other excluded directory traversal. Explicit safe engineering Markdown only. Documentation navigation is optional context, not executable dependency. UTF-8 source has full-file hashes and contiguous actual line ranges.',limits:{...config,maxParts:32,maxRequiredFiles:1024,maxChunks:2048}};
+        exclusions:'Only JVM source log packages bypass log directory exclusion; no other excluded directory traversal. Explicit safe engineering Markdown only. Deployment env/logging configuration is never supplied as context. Documentation navigation is optional context, not executable dependency. UTF-8 source has full-file hashes and contiguous actual line ranges.',limits:{...config,maxFixedChars:48000,maxParts:32,maxRequiredFiles:1024,maxChunks:2048}};
     const evidenceData = '\nBEGIN_STUDIO_GATE_EVIDENCE_DATA\n' + JSON.stringify({artifact:gate.artifact,sha256:hash(evidence),command:gate.command,status:gate.status,snapshot:gate.snapshot,output:evidence.slice(-16000),truncated:evidence.length>16000}) + '\nEND_STUDIO_GATE_EVIDENCE_DATA\n';
     const packaged = packageSources(result,sources,basePrompt + evidenceData,endInstructions,config);
     return { manifest:result, sourceManifest:start, prompt:packaged[0]?.prompt || '', parts:packaged };
@@ -454,4 +511,4 @@ function persist(store, run, material) {
     atomicJson(store.file('runs',run.id,name),material);
     return {artifact:name,digest:hash(fs.readFileSync(store.file('runs',run.id,name))),id:material.manifest.id,binding:material.manifest.binding,complete:material.manifest.complete};
 }
-module.exports = { VERSION, LIMITS, options, relative, denied, safeContext, safeFile, manifest, same, content, sensitive, dependencies, prepare, persist };
+module.exports = { VERSION, LIMITS, options, relative, denied, safeContext, safeFile, manifest, same, gateMatches, content, sensitive, dependencies, prepare, persist };
