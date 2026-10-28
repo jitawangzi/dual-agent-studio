@@ -284,6 +284,8 @@ $arguments = @($args)
 $outputIndex = [Array]::IndexOf($arguments, '--output-last-message')
 $isResume = $arguments -contains 'resume' -and $arguments -contains 'native-checkpoint-thread'
 [IO.File]::WriteAllText($arguments[$outputIndex + 1], (@{ resumed = $isResume } | ConvertTo-Json -Compress))
+[Console]::Out.WriteLine((@{type='item.completed';item=@{type='agent_message';text=(@{resumed=$isResume}|ConvertTo-Json -Compress)}}|ConvertTo-Json -Depth 5 -Compress))
+[Console]::Out.WriteLine('{"type":"turn.completed"}')
 `);
     if (process.platform !== 'win32') fs.copyFileSync(path.join(f.root, 'agy'), path.join(f.root, 'codex'));
     if (process.platform !== 'win32') {

@@ -99,7 +99,7 @@ test('missing or invalid partial receipts/JSON/coverage cannot approve or mutate
         const e=engine(f,async req=>{n++;const r=JSON.parse(answer(req,{verifications:[{id:'BUG-0001',result:'RESOLVED',evidence:'Part source claim'}]}));
             if(n===2){if(mode==='missing')delete r.materialPart;if(mode==='wrong-package')r.materialPart.packageId='stale';if(mode==='missing-chunk')r.materialPart.coverage=[];if(mode==='contradictory')r.coverageDetails=[{target:'source',status:'UNCHECKED',checks:'missing',limitations:'missing'}];}
             return (n===2&&mode==='preface'?'Result:\n':'')+JSON.stringify(r);});
-        const r=create(e,f);r.bugs=[{id:'BUG-0001',status:'OPEN',history:[]}];const saved=await finish(e,r);
+        const r=create(e,f,{reviewOutputCorrections:0});r.bugs=[{id:'BUG-0001',status:'OPEN',history:[]}];const saved=await finish(e,r);
         assert.equal(saved.status,'FAILED',mode+': '+saved.error);assert.equal(saved.bugs[0].status,'OPEN');assert.equal(saved.history.length,0);assert.equal(saved.materialReviewProgress.parts.length,1);
         assert.equal(saved.callLedger.attempts.at(-1).status,'INVALID_RESPONSE');
     }

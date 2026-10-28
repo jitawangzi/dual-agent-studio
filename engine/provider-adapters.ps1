@@ -131,11 +131,16 @@ function Invoke-AgentText {
             'codex' {
                 # Persist native identity as soon as it is emitted, even if the call later
                 # times out or is stopped before its final response can be accepted.
+                $codexIdentity = @{ id = $(if ($nativeSession) { [string]$nativeSession.id } else { $null }) }
+                if ($nativeSession -and [string]::IsNullOrWhiteSpace($codexIdentity.id)) { throw 'CODEX_SESSION_BINDING_MISMATCH: Invalid saved native thread.' }
                 $streamArguments.OnStdoutLine = {
                     param($line)
                     if ([string]::IsNullOrWhiteSpace($line)) { return }
                     try { $event = $line | ConvertFrom-Json -AsHashtable } catch { throw 'INVALID_CODEX_STREAM: Expected JSON events.' }
                     if ($event -is [System.Collections.IDictionary] -and $event['type'] -eq 'thread.started' -and $event['thread_id']) {
+                        if ($event['thread_id'] -isnot [string] -or [string]::IsNullOrWhiteSpace($event['thread_id'])) { throw 'CODEX_SESSION_BINDING_MISMATCH: Invalid native thread.' }
+                        if ($codexIdentity.id -and $codexIdentity.id -cne $event['thread_id']) { throw 'CODEX_SESSION_BINDING_MISMATCH: Refusing another native thread.' }
+                        $codexIdentity.id = $event['thread_id']
                         Write-MailboxState -MailboxPath $sessionFile -StateObj @{ id = $event['thread_id'] }
                     }
                 }.GetNewClosure()
@@ -211,13 +216,11 @@ function Invoke-AgentText {
         $answer = $result.Stdout.Trim()
         if ($providerName -eq 'codex') {
             $answer = [IO.File]::ReadAllText($lastMessageFile).Trim()
-            foreach ($line in ($result.Stdout -split "`n")) {
-                try {
-                    $event = $line | ConvertFrom-Json -AsHashtable
-                    if ($event.type -eq 'thread.started' -and $event.thread_id) {
-                        Write-MailboxState -MailboxPath $sessionFile -StateObj @{ id = $event.thread_id }
-                    }
-                } catch { }
+            . (Join-Path $PSScriptRoot 'codex-events.ps1')
+            $expectedThread = if ($nativeSession) { [string]$nativeSession.id } else { '' }
+            $diagnostics = @(Confirm-CodexCompletion -Stdout $result.Stdout -Answer $answer -ExitCode $result.ExitCode -ExpectedThreadId $expectedThread)
+            foreach ($diagnostic in $diagnostics) {
+                Write-Host ('PROVIDER_DEGRADED_DIAGNOSTIC ' + ($diagnostic | ConvertTo-Json -Depth 10 -Compress))
             }
         }
         if ($providerName -eq 'claude' -and $SessionId) { Write-MailboxState -MailboxPath $sessionFile -StateObj @{ id = $SessionId } }

@@ -10,6 +10,7 @@
  * @author shuyongqiang
  */
 const crypto = require('crypto');
+const { classifyProviderError } = require('./provider-errors');
 
 const FINAL_STATUSES = new Set(['COMPLETED', 'CALL_FAILED', 'INVALID_RESPONSE', 'TIMED_OUT', 'STOPPED', 'INTERRUPTED', 'DISCARDED']);
 const FAILED_STATUSES = new Set(['CALL_FAILED', 'INVALID_RESPONSE', 'TIMED_OUT']);
@@ -74,6 +75,7 @@ function beginAttempt(record, meta = {}) {
         usage: emptyUsage()
     };
     ledger(record).attempts.push(attempt);
+    if (meta.promptArtifact) attempt.promptArtifact = text(meta.promptArtifact, 200);
     return attempt.id;
 }
 
@@ -147,6 +149,16 @@ function summarizeCalls(record) {
 function errorCodeOf(error, fallback) {
     const match = /^([A-Z][A-Z0-9_]{2,})/.exec(String(error?.message || ''));
     return match ? match[1] : fallback;
+}
+
+function recordFailure(record, attemptId, error, output = false) {
+    const attempt = findAttempt(record, attemptId);
+    const failure = { ...classifyProviderError(error), attemptId, phase: attempt.phase, role: attempt.role,
+        at: nowIso(), responseArtifact: attempt.responseArtifact || null, promptArtifact: attempt.promptArtifact || null,
+        action: output ? 'VALIDATE_OUTPUT_OR_OPERATOR_ATTENTION' : 'OPERATOR_ATTENTION' };
+    attempt.failure = failure;
+    record.failureHistory ||= [];
+    record.failureHistory.push(failure);
 }
 
 /**
@@ -235,6 +247,7 @@ async function trackedCall(record, meta, { persist = () => {}, invoke, accept = 
         answer = rawAnswer;
     } catch (error) {
         const message = String(error?.message || '');
+        recordFailure(record, attemptId, error);
         const isBudget = error?.code === 'BUDGET_EXHAUSTED' || /BUDGET_EXHAUSTED/.test(message);
         const status = isBudget ? 'STOPPED' : signal?.aborted || /RUN_CANCELLED/.test(message) ? 'STOPPED' : /TIMEOUT/.test(message) ? 'TIMED_OUT' : 'CALL_FAILED';
         finishAttempt(record, attemptId, { status, errorCode: isBudget ? 'BUDGET_EXHAUSTED' : errorCodeOf(error, status) });
@@ -269,8 +282,9 @@ async function trackedCall(record, meta, { persist = () => {}, invoke, accept = 
         return result;
     } catch (error) {
         const message = String(error?.message || '');
+        recordFailure(record, attemptId, error, true);
         const isBudget = error?.code === 'BUDGET_EXHAUSTED' || /BUDGET_EXHAUSTED/.test(message);
-        const status = isBudget ? 'STOPPED' : signal?.aborted || /RUN_CANCELLED/.test(message) ? 'STOPPED' : /SOURCE_CHANGED/.test(message) ? 'DISCARDED' : 'INVALID_RESPONSE';
+        const status = isBudget ? 'STOPPED' : signal?.aborted || /RUN_CANCELLED/.test(message) ? 'STOPPED' : /SOURCE_CHANGED/.test(message) ? 'DISCARDED' : /TIMEOUT/.test(message) ? 'TIMED_OUT' : 'INVALID_RESPONSE';
         finishAttempt(record, attemptId, { status, errorCode: isBudget ? 'BUDGET_EXHAUSTED' : status === 'INVALID_RESPONSE' ? 'INVALID_RESPONSE' : errorCodeOf(error, status) });
         if (reservationId) {
             settleAttempt(record, reservationId, { status, attemptId, errorCode: isBudget ? 'BUDGET_EXHAUSTED' : status === 'INVALID_RESPONSE' ? 'INVALID_RESPONSE' : errorCodeOf(error, status) });

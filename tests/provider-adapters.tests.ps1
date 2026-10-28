@@ -44,7 +44,7 @@ try {
         if (-not $script:listedMcp -or $Arguments -notcontains 'mcp_servers.filesystem.enabled=false' -or $Arguments -notcontains 'features.apps=false' -or $Arguments -notcontains 'features.plugins=false' -or $Arguments -notcontains 'features.in_app_browser=false') { throw 'Codex audit must disable discovered MCP servers and app/plugin/browser tools' }
         $outputIndex = [Array]::IndexOf($Arguments, '--output-last-message')
         [IO.File]::WriteAllText($Arguments[$outputIndex + 1], '{"summary":"read-only"}')
-        return @{ ExitCode = 0; Stdout = ''; Stderr = '' }
+        return @{ ExitCode = 0; Stdout = "{`"type`":`"thread.started`",`"thread_id`":`"fixture-audit-thread`"}`n{`"type`":`"item.completed`",`"item`":{`"type`":`"agent_message`",`"text`":`"{\`"summary\`":\`"read-only\`"}`"}}`n{`"type`":`"turn.completed`"}"; Stderr = '' }
     }
     $null = Invoke-AgentText -Provider codex -Prompt 'Inspect only' -WorkspaceRoot $testDir -SessionDirectory $testDir -Role audit
     $script:listedMcp = $false

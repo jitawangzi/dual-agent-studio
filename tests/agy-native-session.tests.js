@@ -47,6 +47,9 @@ $receiptLine=@($promptText -split ([string][char]10)|Where-Object { $_.StartsWit
 if($receiptLine.Count -gt 0){
     $receipt=$receiptLine[0].Substring(14)|ConvertFrom-Json -AsHashtable
     $report=@{verdict='APPROVED';summary='Fake CLI transport only';scopeComplete=$true;acceptanceComplete=$true;coverage=@('actual supplied chunk transport');issues=@();verifications=@();materialPart=$receipt}
+    if($promptText.Contains('TASK1_FORMAT_FIXTURE') -and $receipt['partId'] -eq 'part-2' -and (-not $promptText.Contains('REVIEW_OUTPUT_CORRECTION') -or $promptText.Contains('TASK1_ALWAYS_INVALID'))){
+        $report.materialPart=@{packageId=$receipt.packageId;partId=$receipt.partId;chunkHashes=$receipt.coverage}
+    }
     if($receipt['partId'] -eq 'part-2' -and ($prior -join ([string][char]10)).Contains('CROSS_PART_SENTINEL')){
         $report['verdict']='REJECTED'
         $report['issues']=@(@{file='other.js';lineRange='1';severity='HIGH';problem='Fake cross-part check';evidence='Prior native conversation contains CROSS_PART_SENTINEL from part-1';acceptance='Compare the two supplied source chunks';fixSuggestion='Fake transport finding, not a real model review'})
@@ -157,6 +160,24 @@ test('lost native session between completed multipart calls blocks stateless con
     const r=w.create({workspaceRoot:f.workspace,mode:'audit',taskPrompt:'Fake transport session loss test',verifyCommand:'node --check app.js',reviewProvider:'antigravity',reviewModel:'gemini-3.8-flash-high',reviewReasoningEffort:'high',reviewMaterials:{paths:['app.js','other.js'],maxFiles:1},maxRounds:1,cleanRoundsRequired:1});
     w.launch(r);await w.active.promise;const saved=f.store.read('runs',r.id);
     assert.equal(saved.status,'FAILED');assert.match(saved.error,/AGY_SESSION_MISSING/);assert.equal(f.calls().length,1);assert.equal(saved.history.length,0);
+});
+
+for(const repeated of [false,true])test(`real Workflow/RunStore and native AGY bridge correct only the invalid part with bound receipts: repeated=${repeated}`,async t=>{
+    const f=fixture(t);fs.writeFileSync(path.join(f.workspace,'other.js'),'module.exports=2;\n');let devs=0;
+    const w=new Workflow(f.store,{agent:async(req,opts)=>{
+        if(req.role==='dev'){devs++;return '{"summary":"Transport fixture","needsDecision":false,"fixes":[]}';}
+        return invokeAgent(req,opts);
+    }});
+    const r=w.create({workspaceRoot:f.workspace,mode:'direct',taskPrompt:'TASK1_FORMAT_FIXTURE '+(repeated?'TASK1_ALWAYS_INVALID':''),verifyCommand:'node --check app.js',reviewProvider:'antigravity',reviewModel:'gemini-4-argon-high',reviewReasoningEffort:'high',reviewMaterials:{paths:['app.js','other.js'],maxFiles:1},maxRounds:1,cleanRoundsRequired:1});
+    w.launch(r);await w.active.promise;const saved=f.store.read('runs',r.id),calls=f.calls();
+    assert.equal(saved.status,repeated?'FAILED':'APPROVED',saved.error);assert.equal(devs,1);assert.equal(calls.length,3);
+    assert.deepEqual(calls.map(c=>JSON.parse(c.prompt.split('\n').find(l=>l.startsWith('MATERIAL_PART ')).slice(14)).partId),['part-1','part-2','part-2']);
+    assert.equal(new Set(calls.map(c=>c.id)).size,1);assert.equal(calls[2].arguments[calls[2].arguments.indexOf('--conversation')+1],calls[0].id);
+    assert.equal(calls[2].priorPrompts.length,2);assert(calls[2].priorPrompts[1]===calls[1].prompt);assert(calls[2].prompt.startsWith(calls[1].prompt));
+    assert.equal(saved.testGate.status,'PASS');assert.equal(fs.readdirSync(path.dirname(f.store.file('runs',r.id,'state.json'))).filter(n=>/^tests-.*\.txt$/.test(n)).length,1);
+    const failed=saved.callLedger.attempts.find(a=>a.status==='INVALID_RESPONSE');assert(failed.responseArtifact);assert.match(fs.readFileSync(f.store.file('runs',r.id,failed.responseArtifact),'utf8'),/chunkHashes/);
+    assert.equal(saved.callLedger.attempts.filter(a=>a.role==='review').length,3);assert.equal(saved.reviewOutputRecovery[1].correctionsUsed,1);
+    assert.equal(saved.materialReviewProgress.parts.length,repeated?1:2);if(repeated)assert.equal(saved.history.length,0);
 });
 
 test('native identity survives a real deadline timeout; a resumed success must still confirm its identity',async t=>{

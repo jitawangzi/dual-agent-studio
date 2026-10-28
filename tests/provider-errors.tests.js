@@ -69,7 +69,7 @@ test('classifyProviderError correctly classifies execution timeouts', () => {
     for (const msg of errs) {
         const c = classifyProviderError(new Error(msg));
         assert.equal(c.code, ERROR_CODES.TIMEOUT);
-        assert.equal(c.retryable, true);
+        assert.equal(c.retryable, false, 'Unknown execution state cannot be replayed automatically');
     }
 });
 

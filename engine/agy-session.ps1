@@ -41,7 +41,7 @@ function Initialize-AgyNativeSession {
         $state.linesSeen++
         try { $event = $line | ConvertFrom-Json -AsHashtable } catch { throw 'INVALID_AGY_STREAM: Expected JSON events.' }
         if ($event -isnot [Collections.IDictionary] -or $event['event'] -isnot [string]) { throw 'INVALID_AGY_STREAM: Expected an event object.' }
-        if ($event['event'] -eq 'error') { throw 'AGENT_EXECUTION_FAILED: Antigravity emitted an error event.' }
+        if ($event['event'] -eq 'error') { throw ('AGENT_EXECUTION_FAILED: Antigravity error event: ' + (@{code=$event['code'];message=$event['message'];error=$event['error']} | ConvertTo-Json -Depth 20 -Compress)) }
         # These identity fields are observed in actual init/step_update/result
         # protocol events. Ignore arbitrary tool payload strings and source data.
         $ids = @()
@@ -81,7 +81,7 @@ function Initialize-AgyNativeSession {
             if ($event -isnot [Collections.IDictionary]) { throw 'INVALID_AGY_STREAM: Expected event objects.' }
             if ($event['event'] -eq 'result') { $results += ,$event['result'] }
         }
-        if ($results.Count -ne 1 -or $results[0] -isnot [Collections.IDictionary] -or $results[0]['status'] -cne 'SUCCESS') { throw 'AGENT_EXECUTION_FAILED: Antigravity did not return one successful terminal result.' }
+        if ($results.Count -ne 1 -or $results[0] -isnot [Collections.IDictionary] -or $results[0]['status'] -cne 'SUCCESS') { throw ('AGENT_EXECUTION_FAILED: Antigravity did not return one successful terminal result: ' + ($results | ConvertTo-Json -Depth 20 -Compress)) }
         if ($SessionId -and -not $state.seenIdentity) { throw 'AGY_SESSION_IDENTITY_MISSING: Cannot establish native reviewer context.' }
         if ($results[0]['response'] -isnot [string] -or [string]::IsNullOrWhiteSpace($results[0]['response'])) { throw 'AGENT_OUTPUT_EMPTY: Antigravity returned no answer.' }
         return $results[0]['response']

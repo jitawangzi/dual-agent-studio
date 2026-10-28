@@ -11,6 +11,8 @@ const {trackProgress,parseTargetedReview}=require('./review-progress');
 const {evidenceRefs,coverageDetails,evidenceInstructions}=require('./review-evidence');
 const materials = require('./review-materials');
 const { validateReceipt, aggregate } = require('./review-packages');
+const { correctionLimit, isOutputFormatError, correctionPrompt } = require('./review-output-recovery');
+const { classifyProviderError } = require('./provider-errors');
 
 const reviewSchema = `Return ONLY one JSON object, no preface or markdown. New issues omit IDs; the engine assigns them.
 {"verdict":"APPROVED|REJECTED|NEEDS_DECISION","summary":"string","scopeComplete":true,"acceptanceComplete":true,"coverage":["actual files/checks"],"issues":[],"verifications":[],"coverageDetails":[{"target":"file/check","status":"CHECKED","checks":"string","limitations":"string"}]}
@@ -149,6 +151,7 @@ class Workflow {
             verifyCommand: requiredText(config.verifyCommand, 'verifyCommand'),
             maxRounds: int(config.maxRounds, 6, 50), cleanRoundsRequired: int(config.cleanRoundsRequired, 2, 5),
             maxSelfHealAttempts: int(config.maxSelfHealAttempts, 3, 10),
+            reviewOutputCorrections: correctionLimit(config.reviewOutputCorrections),
             maxNoProgressRounds: int(config.maxNoProgressRounds, 3, 10),
             timeoutSeconds: int(config.timeoutSeconds, 1200, 7200),
             autoCommit: config.autoCommit === true,
@@ -326,7 +329,7 @@ class Workflow {
         if (remainingMs !== null && remainingMs < 1) throw new Error('BUDGET_EXHAUSTED: MAX_ACTIVE_SECONDS_EXCEEDED');
         return Math.min(configuredMs, remainingMs ?? Infinity);
     }
-    async call(run, role, prompt, signal, accept = value => value) {
+    async call(run, role, prompt, signal, accept = value => value, recovery = {}) {
         if (signal.aborted) throw new Error('RUN_CANCELLED');
         const prefix = role === 'review' ? 'review' : 'dev';
         const invocation = `${run.round}-${role}-${crypto.randomUUID()}`;
@@ -336,18 +339,21 @@ class Workflow {
         const request = { provider: run.config[`${prefix}Provider`], model: run.config[`${prefix}Model`],
             reasoningEffort: run.config[`${prefix}ReasoningEffort`], sessionId: run[`${prefix}SessionId`],
             workspaceRoot: run.workspaceRoot, role, prompt,
-            requireSessionContinuation: role === 'review' && run.config.reviewProvider === 'antigravity' && (run.materialReviewProgress?.parts.length || 0) > 0,
+            requireSessionContinuation: role === 'review' && run.config.reviewProvider === 'antigravity' && (recovery.requireSessionContinuation || (run.materialReviewProgress?.parts.length || 0) > 0),
             sessionDirectory: path.join(this.store.root, 'sessions') };
         // Ledger checkpoints: before the provider, after output, after validation (accept).
         const meta = { stepId: `round-${run.round}:${run.phase}`, role, phase: run.phase, provider: request.provider,
+            promptArtifact: path.basename(artifact('prompt.txt')),
             model: request.model, reasoningEffort: request.reasoningEffort, sessionId: request.sessionId };
         return trackedCall(run, meta, { signal, accept, persist: () => this.save(run, 'call_ledger'),
             invoke: async (attemptId, innerSignal) => {
                 let response;
                 const effectiveSignal = innerSignal || signal;
                 const at = Date.now();
-                const timeoutMs = this.executionTimeout(run, at);
-                try { response = await this.agent(request, { signal: effectiveSignal, timeoutMs, deadlineUnixMs: at + timeoutMs,
+                const deadlineUnixMs = Math.min(at + this.executionTimeout(run, at), recovery.deadlineUnixMs ?? Infinity);
+                const timeoutMs = deadlineUnixMs - at;
+                if (timeoutMs < 1) throw new Error('EXECUTION_TIMEOUT: Original review part deadline exhausted.');
+                try { response = await this.agent(request, { signal: effectiveSignal, timeoutMs, deadlineUnixMs,
                     onOutput: (text, stream) => {
                         fs.appendFileSync(artifact('log.txt'), text);
                         this.emit('log', { time: now(), type: stream, message: text, runId: run.id });
@@ -356,6 +362,9 @@ class Workflow {
                 if (effectiveSignal.aborted) throw effectiveSignal.reason || new Error('RUN_CANCELLED');
                 fs.writeFileSync(artifact('response.txt'), response);
                 run.lastResponseArtifact=path.basename(artifact('response.txt'));
+                const attempt = run.callLedger.attempts.find(a=>a.id===attemptId);
+                attempt.responseArtifact=run.lastResponseArtifact;
+                attempt.promptArtifact=path.basename(artifact('prompt.txt'));
                 return response;
             } });
     }
@@ -433,17 +442,27 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
             session:run.reviewSessionId,provider:run.config.reviewProvider,model:run.config.reviewModel,effort:run.config.reviewReasoningEffort}));
         if(run.materialReviewProgress?.identity!==identity)run.materialReviewProgress={identity,packageId:material.manifest.id,parts:[]};
         const progress=run.materialReviewProgress;
+        // Capture all review inputs, including approval and test metadata, before any
+        // call. Revalidate before correction AND after it, without replaying DEV/tests.
+        const binding=()=>hash(JSON.stringify({config:run.config,session:run.reviewSessionId,approval:run.approval,decisions:run.decisions,
+            criteria:run.acceptanceCriteria,task:run.taskPrompt,gate:run.testGate,material:run.reviewMaterials}));
+        const originalBinding=binding();
         const assertCurrent=async()=>{
             if(signal.aborted)throw new Error('RUN_CANCELLED');
+            if(binding()!==originalBinding)throw new Error('REVIEW_CONFIG_CHANGED: Original review binding changed.');
             if(snapshot!==await this.snapshot(run.workspaceRoot,signal) || !materials.same(material.sourceManifest,await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths)))throw new Error('SOURCE_CHANGED_DURING_REVIEW');
             if(!this.reusableGate(run,snapshot))throw new Error('REVIEW_MATERIAL_GATE_INVALID');
+            const bytes=fs.readFileSync(this.store.file('runs',run.id,run.reviewMaterials.artifact));
+            if(hash(bytes)!==run.reviewMaterials.digest)throw new Error('REVIEW_MATERIAL_DIGEST_MISMATCH');
+            if(signal.aborted)throw new Error('RUN_CANCELLED');
+            if(binding()!==originalBinding)throw new Error('REVIEW_CONFIG_CHANGED: Original review binding changed.');
         };
         const reports=[];
         for(const part of material.parts) {
             await assertCurrent();
             const accept=text=>{
                 const raw=parseObject(text);
-                if(multipart)validateReceipt(raw,material.manifest,part);
+                if(multipart || raw.materialPart!==undefined)validateReceipt(raw,material.manifest,part);
                 if(raw.supplementalPaths!==undefined) {
                     if(!Array.isArray(raw.supplementalPaths)||raw.supplementalPaths.length>80)throw new Error('INVALID_MATERIAL_SUPPLEMENT');
                     if(raw.supplementalPaths.length) {
@@ -463,7 +482,49 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
                 if(hash(bytes)!==cached.digest)throw new Error('MATERIAL_PART_RESPONSE_DIGEST_MISMATCH');
                 report=accept(bytes.toString('utf8'));
             } else {
-                report=await this.call(run,'review',part.prompt,signal,accept);
+                const limit=correctionLimit(run.config.reviewOutputCorrections);
+                run.reviewOutputRecovery ||= [];
+                let recovery=run.reviewOutputRecovery.find(r=>r.identity===identity&&r.partId===part.id);
+                if(!recovery){
+                    recovery={identity,partId:part.id,binding:originalBinding,deadlineUnixMs:Date.now()+this.executionTimeout(run),correctionsUsed:0,failures:[],state:'INITIAL'};
+                    run.reviewOutputRecovery.push(recovery);this.save(run,'review_output_recovery_created');
+                }
+                if(recovery.binding!==originalBinding)throw new Error('REVIEW_CONFIG_CHANGED: Cannot reset correction binding.');
+                if(['EXHAUSTED','CORRECTING','CORRECTION_PENDING'].includes(recovery.state))throw new Error('REVIEW_OUTPUT_CORRECTION_EXHAUSTED: Previous correction failed or was interrupted; allowance is not reset by resume.');
+                let prompt=part.prompt,continuation=recovery.correctionsUsed>0;
+                if(continuation && recovery.failures.length){
+                    const failure=recovery.failures.at(-1);
+                    prompt=correctionPrompt(part.prompt,new Error(failure.error),{packageId:material.manifest.id,partId:part.id,coverage:part.coverage});
+                }
+                while(true){
+                    await assertCurrent();
+                    if(Date.now()>=recovery.deadlineUnixMs)throw new Error('EXECUTION_TIMEOUT: Original review part deadline exhausted.');
+                    try {
+                        report=await this.call(run,'review',prompt,signal,async text=>{
+                            await assertCurrent();
+                            if(Date.now()>=recovery.deadlineUnixMs)throw new Error('EXECUTION_TIMEOUT: Response exceeded original review part deadline.');
+                            return accept(text);
+                        },
+                            {deadlineUnixMs:recovery.deadlineUnixMs,requireSessionContinuation:continuation});
+                        recovery.state='COMPLETED';break;
+                    } catch(error){
+                        // trackedCall has already persisted INVALID_RESPONSE and charged
+                        // its attempt. Never catch/retry a failed native invocation here.
+                        const attempt=run.callLedger?.attempts.at(-1);
+                        const eligible=run.config.reviewProvider==='antigravity'&&attempt?.status==='INVALID_RESPONSE'&&isOutputFormatError(error);
+                        if(!eligible)throw error;
+                        recovery.failures.push({attemptId:attempt.id,error:error.message,responseArtifact:attempt.responseArtifact,promptArtifact:attempt.promptArtifact,at:now()});
+                        recovery.state=recovery.correctionsUsed<limit?'CORRECTION_PENDING':'EXHAUSTED';
+                        this.save(run,'review_output_invalid',{partId:part.id,attemptId:attempt.id,correctionsUsed:recovery.correctionsUsed,limit});
+                        if(recovery.state==='EXHAUSTED')throw error;
+                        await assertCurrent();
+                        if(Date.now()>=recovery.deadlineUnixMs)throw new Error('EXECUTION_TIMEOUT: Original review part deadline exhausted.');
+                        recovery.correctionsUsed++;recovery.state='CORRECTING';
+                        this.save(run,'review_output_correction',{partId:part.id,correction:recovery.correctionsUsed,deadlineUnixMs:recovery.deadlineUnixMs});
+                        prompt=correctionPrompt(part.prompt,error,{packageId:material.manifest.id,partId:part.id,coverage:part.coverage});
+                        continuation=true;
+                    }
+                }
                 await assertCurrent();
                 const artifact=run.lastResponseArtifact;
                 progress.parts.push({id:part.id,artifact,digest:hash(fs.readFileSync(this.store.file('runs',run.id,artifact))),promptArtifact:run.lastReviewPromptArtifact});
@@ -671,6 +732,9 @@ Return ONLY JSON {"summary":"checks and limitations","verifications":[{"id":"BUG
                 }
             }
         } catch (error) {
+            run.failure = { ...classifyProviderError(error), phase: run.phase, at: now(), action: 'OPERATOR_ATTENTION' };
+            run.failureHistory ||= [];
+            run.failureHistory.push(run.failure);
             if (error.code === 'BUDGET_EXHAUSTED' || /BUDGET_EXHAUSTED/.test(error.message)) {
                 run.status = 'STOPPED';
                 run.pauseReason = 'BUDGET_EXHAUSTED';
