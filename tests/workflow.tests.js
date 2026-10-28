@@ -104,14 +104,14 @@ test('reviewer edits invalidate verification', async t => {
     assert.equal(run.status, 'FAILED'); assert.match(run.error, /SOURCE_CHANGED_DURING_REVIEW/);
 });
 
-test('interrupted dev recovers through testing and review without replaying mutation', async t => {
+test('interrupted dev recovers through same-session developer finalization, testing and review', async t => {
     const { store, workspace } = fixture(t); const roles = [];
     const engine = new Workflow(store, { snapshot: async () => 'after-partial-edit', command: pass,
-        agent: async request => { roles.push(request.role); return JSON.stringify(review()); } });
+        agent: async request => { roles.push(request.role); return request.role === 'dev' ? dev : JSON.stringify(review()); } });
     const run = engine.create(config(workspace)); run.phase = 'DEV'; run.status = 'RUNNING'; store.save('runs', run);
     engine.recover(); assert.equal(store.read('runs', run.id).status, 'INTERRUPTED');
     engine.resume(run.id); await engine.active.promise;
-    assert.deepEqual(roles, ['review', 'review']); assert.equal(store.read('runs', run.id).status, 'APPROVED');
+    assert.deepEqual(roles, ['dev', 'review', 'review']); assert.equal(store.read('runs', run.id).status, 'APPROVED');
 });
 
 test('stop waits for cancellation, blocks overlap, and preserves a resumable checkpoint', async t => {

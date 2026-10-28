@@ -2,9 +2,9 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execute, invokeAgent } = require('./process-runner');
+const { execute, invokeAgent, boundedTimeout } = require('./process-runner');
 const { trackedCall, interruptOpenAttempts } = require('./call-ledger');
-const { ensureBudget, startActiveTracking, stopActiveTracking, recoverBudget } = require('./execution-budget');
+const { ensureBudget, startActiveTracking, stopActiveTracking, recoverBudget, remainingActiveMilliseconds } = require('./execution-budget');
 const { hash, now, workspaceKey } = require('./run-store');
 const {trackProgress,parseTargetedReview}=require('./review-progress');
 
@@ -108,7 +108,7 @@ class Workflow {
         for (const run of this.store.list('runs')) {
             let changed = false;
             if (['RUNNING', 'CREATED'].includes(run.status)) {
-                run.status = 'INTERRUPTED'; run.error = '服务重启；恢复时会重新测试和审查当前代码。';
+                run.status = 'INTERRUPTED'; run.error = '服务重启；显式继续时将检查持久化阶段和当前源码。';
                 interruptOpenAttempts(run);
                 changed = true;
             }
@@ -117,6 +117,7 @@ class Workflow {
         }
     }
     save(run, type, detail = {}) {
+        run.continuationCheckpoint = { version: 1, phase: run.phase, round: run.round, at: now() };
         this.store.save('runs', run);
         this.store.event(run, type, { phase: run.phase, round: run.round, ...detail });
         this.emit('run_update', run);
@@ -170,15 +171,23 @@ class Workflow {
         this.active = { id: run.id, controller, promise: null, lease }; run.status = 'RUNNING'; run.error = '';
 
 
+        let acquired = false;
         this.active.promise = (async () => {
             try {
                 if (lease) await lease;
+                acquired = true;
                 if (controller.signal.aborted) throw new Error('RUN_CANCELLED');
 
+                if (run.continuation) await this.prepareContinuation(run, controller.signal);
                 startActiveTracking(run);
                 this.save(run, 'started');
                 await this.drive(run, controller.signal);
             } catch (err) {
+                // A rejected lease must never overwrite the record of its active owner.
+                if (!acquired) {
+                    this.emit('log', { time: now(), type: 'error', message: err.message, runId: run.id });
+                    throw err;
+                }
                 if (err.code === 'BUDGET_EXHAUSTED' || /BUDGET_EXHAUSTED/.test(err.message)) {
                     run.status = 'STOPPED';
                     run.pauseReason = 'BUDGET_EXHAUSTED';
@@ -191,15 +200,30 @@ class Workflow {
                 }
             }
         })().finally(() => {
-            stopActiveTracking(run);
-            try { this.save(run, 'stopped_tracking'); } catch {}
+            if (acquired) {
+                stopActiveTracking(run);
+                try { this.save(run, 'stopped_tracking'); } catch {}
+            }
             this.active?.lease?.release?.();
             this.active = null; this.emit('run_idle', { id: run.id });
         });
+        this.active.promise.catch(() => {});
         return run;
     }
     resume(id) {
-        if (this.active) throw new Error('WORKFLOW_BUSY');
+        if (this.active || this.store?.guard?.isBusy()) throw new Error('WORKFLOW_BUSY');
+        // Check the persisted lease too; acquire() still repeats ownership checks
+        // after this preflight to close cross-instance races.
+        const lockFile = this.store?.guard?.lockFile;
+        if (lockFile && fs.existsSync(lockFile)) {
+            let lock;
+            try { lock = JSON.parse(fs.readFileSync(lockFile, 'utf8')); }
+            catch { throw new Error('WORKFLOW_BUSY: RUNTIME_LEASE_UNVERIFIABLE'); }
+            if (!Number.isInteger(lock.pid) || lock.pid < 1) throw new Error('WORKFLOW_BUSY: RUNTIME_LEASE_UNVERIFIABLE');
+            let alive = true;
+            try { process.kill(lock.pid, 0); } catch (error) { alive = error.code !== 'ESRCH'; }
+            if (alive) throw new Error('WORKFLOW_BUSY: RUNTIME_LEASE_HELD');
+        }
         const run = this.store.read('runs', id);
         if (!['STOPPED', 'FAILED', 'INTERRUPTED'].includes(run.status)) throw new Error('RUN_NOT_RESUMABLE');
         if (run.activePid) {
@@ -209,9 +233,39 @@ class Workflow {
             run.activePid = null;
         }
         if (run.round > run.maxRounds) throw new Error('RUN_BUDGET_EXHAUSTED');
-        // Never replay an interrupted mutation automatically: inspect the current files first.
-        run.resumeFrom = run.phase; run.phase = 'TEST'; run.cleanRounds = 0; run.failures = 0;
+        // Persisted phase is the next unfinished operation, never an instruction to replay edits.
+        run.continuation = { fromPhase: run.phase, requestedAt: now(),
+            checkpoint: run.continuationCheckpoint || null };
+        interruptOpenAttempts(run);
+        recoverBudget(run);
         return this.launch(run);
+    }
+    reusableGate(run, snapshot) {
+        const gate = run.testGate;
+        if (gate?.status !== 'PASS' || gate.exitCode !== 0 || gate.sourceChanged !== false ||
+            gate.beforeSnapshot !== snapshot || gate.snapshot !== snapshot || gate.command !== run.config.verifyCommand ||
+            typeof gate.artifact !== 'string' || !/^[a-f0-9]{64}$/.test(gate.evidenceDigest || '')) return false;
+        try {
+            return hash(fs.readFileSync(this.store.file('runs', run.id, gate.artifact))) === gate.evidenceDigest;
+        } catch { return false; }
+    }
+    async prepareContinuation(run, signal) {
+        const continuation = run.continuation;
+        const phase = continuation.fromPhase;
+        const checkpoint = continuation.checkpoint;
+        const snapshot = await this.snapshot(run.workspaceRoot, signal);
+        const trustedPhase = checkpoint?.version === 1 && checkpoint.round === run.round && checkpoint.phase === phase;
+        // Old DEV records still need developer finalization. Uncertain review evidence is retested.
+        run.phase = ['TEST', 'REVIEW', 'TARGET_REVIEW', 'DECIDE', 'COMPLETE'].includes(phase) ||
+            (run.mode === 'audit' && phase !== 'DEV') ? 'TEST' : 'DEV';
+        if (trustedPhase && ['REVIEW', 'TARGET_REVIEW', 'DECIDE'].includes(phase) && this.reusableGate(run, snapshot) &&
+            (phase !== 'DECIDE' || run.pendingReviewDecision?.snapshot === snapshot)) run.phase = phase;
+        if (!this.reusableGate(run, snapshot)) {
+            run.cleanRounds = 0;
+            run.targetedReview = null;
+        }
+        run.resumeFrom = phase;
+        run.continuation = { ...continuation, preparedAt: now(), snapshot, nextPhase: run.phase };
     }
     async stop() {
         const active = this.active;
@@ -240,6 +294,12 @@ class Workflow {
         this.save(run, 'human_decision', { note });
         return this.launch(run);
     }
+    executionTimeout(run, nowMs = Date.now()) {
+        const configuredMs = boundedTimeout((run.config.timeoutSeconds ?? 1200) * 1000);
+        const remainingMs = remainingActiveMilliseconds(run, nowMs);
+        if (remainingMs !== null && remainingMs < 1) throw new Error('BUDGET_EXHAUSTED: MAX_ACTIVE_SECONDS_EXCEEDED');
+        return Math.min(configuredMs, remainingMs ?? Infinity);
+    }
     async call(run, role, prompt, signal, accept = value => value) {
         if (signal.aborted) throw new Error('RUN_CANCELLED');
         const prefix = role === 'review' ? 'review' : 'dev';
@@ -256,7 +316,9 @@ class Workflow {
             invoke: async (attemptId, innerSignal) => {
                 let response;
                 const effectiveSignal = innerSignal || signal;
-                try { response = await this.agent(request, { signal: effectiveSignal, timeoutMs: run.config.timeoutSeconds * 1000,
+                const at = Date.now();
+                const timeoutMs = this.executionTimeout(run, at);
+                try { response = await this.agent(request, { signal: effectiveSignal, timeoutMs, deadlineUnixMs: at + timeoutMs,
                     onOutput: (text, stream) => {
                         fs.appendFileSync(artifact('log.txt'), text);
                         this.emit('log', { time: now(), type: stream, message: text, runId: run.id });
@@ -310,7 +372,10 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
                 this.save(run, 'phase');
                 if (run.phase === 'DEV') {
                     const beforeDev=await this.snapshot(run.workspaceRoot,signal);
-                    const prompt = `Implement the task in ${run.workspaceRoot}. Do not commit or push.
+                    const continuationPrompt = run.continuation ? `EXPLICIT CONTINUATION of interrupted ${run.resumeFrom} in the SAME independent developer session.
+Read actual files, persisted evidence and current task state before acting. Preserve already-completed source changes and evidence; do not blindly replay mutations. Finish unfinished implementation, validation reporting and developer/SOP finalization for this task. Obey the target repository's SOP takeover/ownership rules if applicable; do not automatically claim or alter an ownership registry. Do not invent successful tests. Previous output may be partial or unvalidated.
+` : '';
+                    const prompt = `${continuationPrompt}Implement the task in ${run.workspaceRoot}. Do not commit or push.
 Task / approved plan: ${run.taskPrompt}
 Human decisions: ${JSON.stringify(run.decisions || [])}
 Scope: ${run.config.scope}
@@ -333,22 +398,30 @@ Return ONLY JSON {"summary":"changes and validation","needsDecision":false,"fixe
                     run.changeEvidence={beforeSnapshot:beforeDev,afterSnapshot:afterDev,artifact:diffArtifact,available:diff.code===0,limitations:'Diff is against HEAD, includes pre-existing tracked changes, and excludes untracked files. Snapshot fingerprints identify before/after source states, not a standalone patch.'};
                     if (submission.needsDecision) { run.status = 'NEEDS_ATTENTION'; run.error = submission.summary; break; }
                     for (const bug of run.bugs.filter(b => b.status !== CLOSED)) bug.status = 'AWAITING_VERIFICATION';
+                    run.continuation = null; run.resumeFrom = null;
                     run.phase = 'TEST'; this.save(run, 'dev_completed');
                 }
                 if (run.phase === 'TEST') {
                     const before = await this.snapshot(run.workspaceRoot, signal);
                     if (run.lastReview && run.lastReview.snapshot !== before) run.cleanRounds = 0;
-                    const result = await this.command('pwsh', ['-NoProfile', '-Command', run.config.verifyCommand], {
-                        cwd: run.workspaceRoot, signal, timeoutMs: run.config.timeoutSeconds * 1000,
+                    const testStartedAt = Date.now();
+                    const testTimeoutMs = this.executionTimeout(run, testStartedAt);
+                    let result;
+                    try { result = await this.command('pwsh', ['-NoProfile', '-Command', run.config.verifyCommand], {
+                        cwd: run.workspaceRoot, signal, timeoutMs: testTimeoutMs, deadlineUnixMs: testStartedAt + testTimeoutMs,
                         onSpawn: proc => { run.activePid = proc.pid; this.save(run, 'test_process_started', { pid: proc.pid }); },
                         onOutput: (text, type) => this.emit('log', { time: now(), type, message: text, runId: run.id }) });
+                    } catch (error) {
+                        if (/EXECUTION_TIMEOUT/.test(error.message) && remainingActiveMilliseconds(run) === 0) throw new Error('BUDGET_EXHAUSTED: MAX_ACTIVE_SECONDS_EXCEEDED');
+                        throw error;
+                    }
                     run.activePid = null;
                     const after = await this.snapshot(run.workspaceRoot, signal);
                     const output = `${result.stdout}\n${result.stderr}`;
                     const testArtifact=`tests-${run.round}-${run.failures}-${crypto.randomUUID()}.txt`;
                     fs.writeFileSync(this.store.file('runs', run.id, testArtifact), output);
                     run.testGate = { status: result.code === 0 && before === after ? 'PASS' : 'FAIL', exitCode: result.code,
-                        artifact:testArtifact, truncated:output.length>16000, beforeSnapshot:before, snapshot: after, command: run.config.verifyCommand, output: output.slice(-16000), at: now(),
+                        artifact:testArtifact, evidenceDigest:hash(output), truncated:output.length>16000, beforeSnapshot:before, snapshot: after, command: run.config.verifyCommand, output: output.slice(-16000), at: now(),
                         sourceChanged: before !== after };
                     if (run.currentDevSubmission) run.currentDevSubmission.testGateStatus = run.testGate.status;
                     // On the initial audit and on recovery, always inspect before allowing a mutation.
@@ -364,7 +437,7 @@ Return ONLY JSON {"summary":"changes and validation","needsDecision":false,"fixe
                         bug.status='AWAITING_VERIFICATION';bug.history||=[];
                         bug.history.push({round:run.round,status:bug.status,snapshot:after,at:now(),evidence:'源码已变化，先前关闭证据需要在当前版本重新验证。'});
                     }
-                    run.resumeFrom = null; run.phase = run.sourceAudit&&run.bugs.some(b=>b.status!==CLOSED)?'TARGET_REVIEW':'REVIEW'; this.save(run, 'test_completed');
+                    run.continuation = null; run.resumeFrom = null; run.phase = run.sourceAudit&&run.bugs.some(b=>b.status!==CLOSED)?'TARGET_REVIEW':'REVIEW'; this.save(run, 'test_completed');
                 }
                 if(run.phase==='TARGET_REVIEW'){
                     const before=await this.snapshot(run.workspaceRoot,signal);
@@ -415,8 +488,17 @@ Return ONLY JSON {"summary":"checks and limitations","verifications":[{"id":"BUG
                     const noProgress=trackProgress(candidate,outcome,before);
                     Object.assign(run, candidate);
                     if (run.currentDevSubmission) run.currentDevSubmission = null;
-                    this.save(run, 'review_completed');
-                    if (outcome.needsDecision) { run.status = 'NEEDS_ATTENTION'; run.error = report.summary; run.attention={reason:'REVIEW_DISPUTE',summary:report.summary}; break; }
+                    run.pendingReviewDecision = { clean: outcome.clean, needsDecision: outcome.needsDecision, noProgress, summary: report.summary, snapshot: before };
+                    run.phase = 'DECIDE'; this.save(run, 'review_completed');
+                }
+                if (run.phase === 'DECIDE') {
+                    const { clean, needsDecision, noProgress, summary, snapshot: before } = run.pendingReviewDecision;
+                    if (before !== await this.snapshot(run.workspaceRoot, signal)) {
+                        run.cleanRounds = 0; run.phase = 'TEST'; this.save(run, 'decision_source_changed'); continue;
+                    }
+                    if (signal.aborted) throw new Error('RUN_CANCELLED');
+                    if (remainingActiveMilliseconds(run) === 0) throw new Error('BUDGET_EXHAUSTED: MAX_ACTIVE_SECONDS_EXCEEDED');
+                    if (needsDecision) { run.status = 'NEEDS_ATTENTION'; run.error = summary; run.attention={reason:'REVIEW_DISPUTE',summary}; break; }
                     if(noProgress){run.status='NEEDS_ATTENTION';run.error=run.attention.summary;break;}
                     if (run.cleanRounds >= run.config.cleanRoundsRequired) {
                         if (run.config.autoCommit) {
@@ -435,7 +517,8 @@ Return ONLY JSON {"summary":"checks and limitations","verifications":[{"id":"BUG
                     if (run.round === run.maxRounds) { run.status = 'REJECTED_MAX_ROUNDS'; run.error = '达到审查轮数上限；尚未满足全部完成条件。'; break; }
                     run.round++;
                     // A clean pass needs another independent review, not another code edit.
-                    run.phase = outcome.clean ? 'TEST' : 'DEV';
+                    run.phase = clean ? 'TEST' : 'DEV';
+                    run.pendingReviewDecision = null; run.continuation = null; run.resumeFrom = null;
                     run.failures = 0;
                     this.save(run, 'round_advanced');
                 }

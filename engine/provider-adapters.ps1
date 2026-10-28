@@ -5,8 +5,13 @@ function Invoke-AgentText {
         [Parameter(Mandatory)][string]$Provider, [Parameter(Mandatory)][string]$Prompt,
         [Parameter(Mandatory)][string]$WorkspaceRoot, [string]$Role = 'dev',
         [string]$Model, [string]$ReasoningEffort, [string]$SessionId,
-        [string]$SessionDirectory = (Join-Path $PSScriptRoot '../.studio/sessions')
+        [string]$SessionDirectory = (Join-Path $PSScriptRoot '../.studio/sessions'),
+        [ValidateRange(1, 86400000)][int]$TimeoutMilliseconds = 1800000,
+        [ValidateRange(0, [long]::MaxValue)][long]$DeadlineUnixMs = 0
     )
+    $localDeadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $TimeoutMilliseconds
+    if ($DeadlineUnixMs -eq 0 -or $localDeadline -lt $DeadlineUnixMs) { $DeadlineUnixMs = $localDeadline }
+    if ($DeadlineUnixMs -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { throw 'EXECUTION_TIMEOUT: Provider deadline exhausted.' }
     $providerName = $Provider.ToLowerInvariant()
     $readOnly = $Role -ne 'dev'
     if ($providerName -eq 'mock') {
@@ -99,7 +104,7 @@ function Invoke-AgentText {
     $nativeSession = $null
     if (Test-Path -LiteralPath $sessionFile) { $nativeSession = Get-Content -LiteralPath $sessionFile -Raw | ConvertFrom-Json }
     $arguments = @(); $envMap = @{}; $stdin = $Prompt
-    $promptFile = $null; $lastMessageFile = $null
+    $promptFile = $null; $lastMessageFile = $null; $streamArguments = @{}
     try {
         switch ($providerName) {
             'claude' {
@@ -123,6 +128,16 @@ function Invoke-AgentText {
                 if ($readOnly) { $arguments += @('--deny-tool', 'write', '--deny-tool', 'shell', '--available-tools', 'view', 'grep', 'glob') }
             }
             'codex' {
+                # Persist native identity as soon as it is emitted, even if the call later
+                # times out or is stopped before its final response can be accepted.
+                $streamArguments.OnStdoutLine = {
+                    param($line)
+                    if ([string]::IsNullOrWhiteSpace($line)) { return }
+                    try { $event = $line | ConvertFrom-Json -AsHashtable } catch { throw 'INVALID_CODEX_STREAM: Expected JSON events.' }
+                    if ($event -is [System.Collections.IDictionary] -and $event['type'] -eq 'thread.started' -and $event['thread_id']) {
+                        Write-MailboxState -MailboxPath $sessionFile -StateObj @{ id = $event['thread_id'] }
+                    }
+                }.GetNewClosure()
                 $arguments = @('exec')
                 if ($nativeSession) { $arguments += @('resume', $nativeSession.id) }
                 $arguments += @('--json', '--skip-git-repo-check', '-c', 'approval_policy="never"')
@@ -132,7 +147,7 @@ function Invoke-AgentText {
                     # Sandbox policy does not restrict MCP/app tools. Disable them for this
                     # invocation only; never rewrite the user's global CLI configuration.
                     $readOnlyOverrides = @('-c', 'features.apps=false', '-c', 'features.plugins=false', '-c', 'features.in_app_browser=false', '-c', 'features.skill_mcp_dependency_install=false')
-                    $inventory = Invoke-CliWithTimeout -ExecutablePath $command.Source -Arguments (@('mcp', 'list', '--json') + $readOnlyOverrides) -StdinText '' -WorkingDirectory $WorkspaceRoot -EnvironmentVariables $envMap -RoleName 'Audit MCP inventory' -TimeoutSeconds 60
+                    $inventory = Invoke-CliWithTimeout -ExecutablePath $command.Source -Arguments (@('mcp', 'list', '--json') + $readOnlyOverrides) -StdinText '' -WorkingDirectory $WorkspaceRoot -EnvironmentVariables $envMap -RoleName 'Audit MCP inventory' -TimeoutSeconds 60 -DeadlineUnixMs $DeadlineUnixMs
                     if ($inventory.ExitCode -ne 0) { throw 'READ_ONLY_CONFIG_FAILED: Cannot enumerate Codex MCP servers.' }
                     $servers = ConvertFrom-Json -InputObject $inventory.Stdout -AsHashtable -NoEnumerate
                     if ($servers -isnot [array]) { throw 'READ_ONLY_CONFIG_FAILED: Invalid Codex MCP inventory.' }
@@ -176,7 +191,15 @@ function Invoke-AgentText {
                 if ($Model) { $arguments += @('--model', $Model) }
             }
         }
-        $result = Invoke-CliWithTimeout -ExecutablePath $command.Source -Arguments $arguments -StdinText $stdin -WorkingDirectory $WorkspaceRoot -EnvironmentVariables $envMap -RoleName "$Role ($Provider)"
+        if ($providerName -eq 'antigravity') {
+            # Replace only the deadline, preserving either legacy or stream transport args.
+            $remainingMs = $DeadlineUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            if ($remainingMs -lt 1) { throw 'EXECUTION_TIMEOUT: Provider deadline exhausted.' }
+            $timeoutIndex = [Array]::IndexOf($arguments, '--print-timeout')
+            if ($timeoutIndex -lt 0 -or $timeoutIndex + 1 -ge $arguments.Count) { throw 'INVALID_AGY_ARGUMENTS: Missing print deadline.' }
+            $arguments[$timeoutIndex + 1] = $remainingMs.ToString([Globalization.CultureInfo]::InvariantCulture) + 'ms'
+        }
+        $result = Invoke-CliWithTimeout -ExecutablePath $command.Source -Arguments $arguments -StdinText $stdin -WorkingDirectory $WorkspaceRoot -EnvironmentVariables $envMap -RoleName "$Role ($Provider)" -TimeoutMilliseconds $TimeoutMilliseconds -DeadlineUnixMs $DeadlineUnixMs @streamArguments
         # Check exit status BEFORE accepting even syntactically valid JSON.
         if ($result.ExitCode -ne 0) { throw "AGENT_EXECUTION_FAILED: $Provider exited $($result.ExitCode): $($result.Stderr)" }
         $answer = $result.Stdout.Trim()

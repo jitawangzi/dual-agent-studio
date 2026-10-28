@@ -12,6 +12,15 @@ try {
         Role = $request['role']
     }
     if ($request['sessionDirectory']) { $arguments.SessionDirectory = $request['sessionDirectory'] }
+    foreach ($field in @('timeoutMs', 'deadlineUnixMs')) {
+        if ($request.ContainsKey($field)) {
+            $value = $request[$field]
+            if ($value -isnot [long] -and $value -isnot [int]) { throw 'INVALID_EXECUTION_TIMEOUT: Expected integer milliseconds.' }
+            if ($value -lt 1 -or ($field -eq 'timeoutMs' -and $value -gt 86400000)) { throw 'INVALID_EXECUTION_TIMEOUT' }
+            if ($field -eq 'timeoutMs') { $arguments.TimeoutMilliseconds = $value }
+            else { $arguments.DeadlineUnixMs = $value }
+        }
+    }
     $answer = Invoke-AgentText @arguments
     [IO.File]::WriteAllText($OutputPath, [string]$answer, [Text.UTF8Encoding]::new($false))
     exit 0

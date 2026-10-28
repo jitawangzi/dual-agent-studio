@@ -1,31 +1,45 @@
 'use strict';
-const { spawn } = require('child_process');
+const { spawnTracked, terminateProcessTree } = require('./process-tree');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 
-function execute(command, args, { cwd, signal, timeoutMs = 1800000, onOutput = () => {}, onSpawn = () => {} } = {}) {
+const DEFAULT_TIMEOUT_MS = 1800000;
+const MAX_TIMEOUT_MS = 86400000;
+function boundedTimeout(value = DEFAULT_TIMEOUT_MS) {
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > MAX_TIMEOUT_MS) throw new Error('INVALID_EXECUTION_TIMEOUT');
+    return value;
+}
+
+function deadlineFor(timeoutMs, deadlineUnixMs, at = Date.now()) {
+    const local = at + boundedTimeout(timeoutMs);
+    if (deadlineUnixMs === undefined) return local;
+    if (!Number.isSafeInteger(deadlineUnixMs) || deadlineUnixMs < 1) throw new Error('INVALID_EXECUTION_TIMEOUT');
+    return Math.min(local, deadlineUnixMs);
+}
+
+function execute(command, args, { cwd, signal, timeoutMs = 1800000, deadlineUnixMs, onOutput = () => {}, onSpawn = () => {} } = {}) {
     return new Promise((resolve, reject) => {
+        const deadline = deadlineFor(timeoutMs, deadlineUnixMs);
+        if (deadline <= Date.now()) return reject(new Error('EXECUTION_TIMEOUT'));
         if (signal?.aborted) return reject(new Error('RUN_CANCELLED'));
-        const proc = spawn(command, args, { cwd, windowsHide: true, shell: false,
+        const proc = spawnTracked(command, args, { cwd, windowsHide: true, shell: false,
             detached: process.platform !== 'win32', env: { ...process.env,
                 http_proxy: process.env.http_proxy || 'http://127.0.0.1:10809',
                 https_proxy: process.env.https_proxy || 'http://127.0.0.1:10809' } });
         let stdout = '', stderr = '', failure = null, settled = false;
         const limit = 4 * 1024 * 1024;
+        let termination = null;
         const kill = reason => {
             if (failure) return;
             failure = new Error(reason);
-            if (proc.pid) {
-                if (process.platform === 'win32') {
-                    const killer = spawn('taskkill', ['/F', '/T', '/PID', String(proc.pid)], { windowsHide: true });
-                    killer.on('error', () => proc.kill());
-                } else { try { process.kill(-proc.pid, 'SIGKILL'); } catch { proc.kill('SIGKILL'); } }
-            }
+            // Await cleanup before releasing callers or deleting invocation files.
+            termination = terminateProcessTree(proc);
+            termination.catch(() => {}); // reported by done, never unhandled
         };
         const abort = () => kill('RUN_CANCELLED');
-        const timer = setTimeout(() => kill('EXECUTION_TIMEOUT'), timeoutMs);
+        const timer = setTimeout(() => kill('EXECUTION_TIMEOUT'), Math.max(0, deadline - Date.now()));
         signal?.addEventListener('abort', abort, { once: true });
         if (signal?.aborted) abort();
         proc.stdout.setEncoding('utf8'); proc.stderr.setEncoding('utf8');
@@ -35,9 +49,11 @@ function execute(command, args, { cwd, signal, timeoutMs = 1800000, onOutput = (
         proc.stdout.on('data', data => { stdout += data; notify(onOutput, data, 'stdout'); if (stdout.length > limit) kill('OUTPUT_LIMIT_EXCEEDED'); });
         proc.stderr.on('data', data => { stderr += data; notify(onOutput, data, 'stderr'); if (stderr.length > limit) kill('OUTPUT_LIMIT_EXCEEDED'); });
         proc.on('spawn', () => notify(onSpawn, proc));
-        const done = (error, code) => {
+        const done = async (error, code) => {
             if (settled) return; settled = true;
             clearTimeout(timer); signal?.removeEventListener('abort', abort);
+            try { if (termination) await termination; }
+            catch (cleanupError) { return reject(new Error(`${failure?.message || 'PROCESS_FAILED'}: ${cleanupError.message}`, { cause: cleanupError })); }
             if (error || failure) reject(error || failure); else resolve({ code, stdout, stderr });
         };
         proc.on('error', error => done(error));
@@ -46,12 +62,18 @@ function execute(command, args, { cwd, signal, timeoutMs = 1800000, onOutput = (
     });
 }
 async function invokeAgent(request, options = {}) {
+    const timeoutMs = boundedTimeout(options.timeoutMs);
+    const deadlineUnixMs = deadlineFor(timeoutMs, options.deadlineUnixMs);
+    if (deadlineUnixMs <= Date.now()) throw new Error('EXECUTION_TIMEOUT');
+    if (options.signal?.aborted) throw new Error('RUN_CANCELLED');
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-agent-'));
     const input = path.join(directory, 'input.json'), output = path.join(directory, 'output.txt');
-    fs.writeFileSync(input, JSON.stringify(request));
     try {
+        fs.writeFileSync(input, JSON.stringify({ ...request, timeoutMs, deadlineUnixMs }));
+        const remainingMs = deadlineUnixMs - Date.now();
+        if (remainingMs < 1) throw new Error('EXECUTION_TIMEOUT');
         const result = await execute('pwsh', ['-NoProfile', '-File', path.join(__dirname, 'agent-bridge.ps1'),
-            '-RequestPath', input, '-OutputPath', output], { ...options, cwd: request.workspaceRoot });
+            '-RequestPath', input, '-OutputPath', output], { ...options, timeoutMs: remainingMs, deadlineUnixMs, cwd: request.workspaceRoot });
         if (result.code !== 0) throw new Error(`AGENT_EXECUTION_FAILED (${result.code}): ${result.stderr || result.stdout}`);
         if (!fs.existsSync(output)) throw new Error('AGENT_OUTPUT_MISSING');
         const text = fs.readFileSync(output, 'utf8').trim();
@@ -63,4 +85,4 @@ async function invokeAgent(request, options = {}) {
         fs.rmdirSync(directory);
     }
 }
-module.exports = { execute, invokeAgent };
+module.exports = { execute, invokeAgent, boundedTimeout };

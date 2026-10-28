@@ -133,6 +133,16 @@ function stopActiveTracking(record, { nowMs = Date.now() } = {}) {
     }
 }
 
+// Exact milliseconds for watchdogs: display rounding must not extend an execution budget.
+function remainingActiveMilliseconds(record, nowMs = Date.now()) {
+    const b = ensureBudget(record);
+    if (b.limits.maxActiveSeconds === null) return null;
+    const tracking = b.timeTracking;
+    const open = tracking.activeIntervals?.find(i => i.stoppedAt === null);
+    const used = (tracking.totalActiveMs || 0) + (open ? Math.max(0, nowMs - Date.parse(open.startedAt)) : 0);
+    return Math.max(0, Math.floor(b.limits.maxActiveSeconds * 1000 - used));
+}
+
 function remainingBudget(record, nowMs = Date.now()) {
     const b = ensureBudget(record);
     const { maxAttempts, maxActiveSeconds } = b.limits;
@@ -314,5 +324,6 @@ module.exports = {
     checkpointActiveTracking,
     stopActiveTracking,
     recoverBudget,
-    currentActiveSeconds
+    currentActiveSeconds,
+    remainingActiveMilliseconds
 };

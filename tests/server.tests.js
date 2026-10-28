@@ -1,6 +1,6 @@
 const http = require('http');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawnTracked, terminateProcessTree } = require('../engine/process-tree');
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
@@ -62,12 +62,15 @@ async function waitForServer(retries = 30, delayMs = 200) {
 async function runServerTests() {
     console.log(`🧪 Starting Dual-Agent Studio Server Integration Tests on port ${TEST_PORT}...`);
 
-    const serverProcess = spawn('node', ['server.js'], {
+    const serverProcess = spawnTracked('node', ['server.js'], {
         cwd: path.join(__dirname, '..'),
         env: { ...process.env, PORT: String(TEST_PORT) },
-        stdio: 'inherit'
+        stdio: 'inherit',
+        windowsHide: true,
+        detached: process.platform !== 'win32'
     });
 
+    let testError = null;
     try {
         await waitForServer();
         console.log('✅ Server is listening and healthy.');
@@ -305,16 +308,14 @@ async function runServerTests() {
         }
 
         console.log('🎉 All Server Integration Tests Passed Successfully!\n');
+    } catch (error) {
+        testError = error;
+        throw error;
     } finally {
-        if (serverProcess) {
-            try {
-                if (process.platform === 'win32') {
-                    const killer = spawn('taskkill', ['/F', '/T', '/PID', String(serverProcess.pid)], { windowsHide: true });
-                    await new Promise(resolve => { killer.on('close', resolve); killer.on('error', resolve); });
-                } else {
-                    serverProcess.kill('SIGKILL');
-                }
-            } catch {}
+        try { await terminateProcessTree(serverProcess); }
+        catch (cleanupError) {
+            if (testError) throw new AggregateError([testError, cleanupError], 'Server assertions and process cleanup failed');
+            throw cleanupError;
         }
         assert.equal(path.dirname(testDataRoot), fs.realpathSync(os.tmpdir()));
         fs.rmSync(testDataRoot, { recursive: true, force: true });

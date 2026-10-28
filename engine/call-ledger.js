@@ -155,17 +155,20 @@ function errorCodeOf(error, fallback) {
  * `accept` performs post-output checks/parsing; its failure means INVALID_RESPONSE
  * (or DISCARDED when the source changed, STOPPED when cancelled).
  */
-const { reserveAttempt, markAttemptStarted, settleAttempt, remainingBudget } = require('./execution-budget');
+const { reserveAttempt, markAttemptStarted, settleAttempt, remainingBudget, remainingActiveMilliseconds } = require('./execution-budget');
 
 async function trackedCall(record, meta, { persist = () => {}, invoke, accept = value => value, signal } = {}) {
     let reservationId = null;
     let budgetTimeoutMs = null;
+    let budgetDeadlineUnixMs = null;
     if (record.budget) {
         reservationId = reserveAttempt(record, { stepId: meta.stepId });
         persist();
         const curBudget = remainingBudget(record);
         if (curBudget.remainingActiveSeconds !== null) {
-            budgetTimeoutMs = Math.max(0, curBudget.remainingActiveSeconds * 1000);
+            const at = Date.now();
+            budgetTimeoutMs = remainingActiveMilliseconds(record, at);
+            budgetDeadlineUnixMs = at + budgetTimeoutMs;
         }
     }
     const attemptId = beginAttempt(record, meta);
@@ -196,7 +199,7 @@ async function trackedCall(record, meta, { persist = () => {}, invoke, accept = 
                 budgetExhaustedError = new Error('BUDGET_EXHAUSTED: MAX_ACTIVE_SECONDS_EXCEEDED');
                 budgetExhaustedError.code = 'BUDGET_EXHAUSTED';
                 invocationController.abort(budgetExhaustedError);
-            }, budgetTimeoutMs);
+            }, Math.max(0, budgetDeadlineUnixMs - Date.now()));
         }
     }
 

@@ -39,7 +39,7 @@ test('source edits by the targeted reviewer invalidate the result before any clo
     f.engine.snapshot=async()=>snapshot;const run=await f.finish();assert.equal(run.status,'FAILED');assert.match(run.error,/SOURCE_CHANGED_DURING_REVIEW/);assert.notEqual(run.bugs[0].status,'VERIFIED_CLOSED');
 });
 
-test('interrupted targeted review resumes through tests without replaying development or closing early',async t=>{
+test('interrupted targeted review reuses the unchanged verified gate without replaying development or closing early',async t=>{
     let entered,devCalls=0,targetCalls=0,testCalls=0;
     const ready=new Promise(resolve=>{entered=resolve;});
     const f=fixture(t,async(req,{signal})=>{
@@ -53,7 +53,7 @@ test('interrupted targeted review resumes through tests without replaying develo
     f.engine.launch(f.run);await ready;await f.engine.stop();
     let saved=f.store.read('runs',f.run.id);assert.equal(saved.status,'STOPPED');assert.equal(saved.phase,'TARGET_REVIEW');assert.notEqual(saved.bugs[0].status,'VERIFIED_CLOSED');
     f.engine.resume(saved.id);await f.engine.active.promise;saved=f.store.read('runs',saved.id);
-    assert.equal(saved.status,'APPROVED');assert.equal(devCalls,1);assert.equal(targetCalls,2);assert.equal(testCalls,2);
+    assert.equal(saved.status,'APPROVED');assert.equal(devCalls,1);assert.equal(targetCalls,2);assert.equal(testCalls,1);
 });
 test('unchanged unresolved problems pause before exhausting rounds; human decision resets the baseline without closing bugs',async t=>{
     const f=fixture(t,async req=>req.role==='dev'?dev:JSON.stringify(review({verdict:'REJECTED',verifications:[check('UNRESOLVED')]})));
