@@ -7,7 +7,8 @@ function Invoke-AgentText {
         [string]$Model, [string]$ReasoningEffort, [string]$SessionId,
         [string]$SessionDirectory = (Join-Path $PSScriptRoot '../.studio/sessions'),
         [ValidateRange(1, 86400000)][int]$TimeoutMilliseconds = 1800000,
-        [ValidateRange(0, [long]::MaxValue)][long]$DeadlineUnixMs = 0
+        [ValidateRange(0, [long]::MaxValue)][long]$DeadlineUnixMs = 0,
+        [bool]$RequireSessionContinuation = $false
     )
     $localDeadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $TimeoutMilliseconds
     if ($DeadlineUnixMs -eq 0 -or $localDeadline -lt $DeadlineUnixMs) { $DeadlineUnixMs = $localDeadline }
@@ -192,6 +193,11 @@ function Invoke-AgentText {
             }
         }
         if ($providerName -eq 'antigravity') {
+            . (Join-Path $PSScriptRoot 'agy-session.ps1')
+            $agySession = Initialize-AgyNativeSession -CliArguments $arguments -Prompt $Prompt -WorkspaceRoot $WorkspaceRoot -Role $Role -SessionId $SessionId -SessionFile $sessionFile -RequireSessionContinuation $RequireSessionContinuation
+            $arguments = $agySession.Arguments
+            $stdin = $agySession.Stdin
+            $streamArguments.OnStdoutLine = $agySession.OnStdoutLine
             # Replace only the deadline, preserving either legacy or stream transport args.
             $remainingMs = $DeadlineUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             if ($remainingMs -lt 1) { throw 'EXECUTION_TIMEOUT: Provider deadline exhausted.' }
@@ -215,6 +221,7 @@ function Invoke-AgentText {
             }
         }
         if ($providerName -eq 'claude' -and $SessionId) { Write-MailboxState -MailboxPath $sessionFile -StateObj @{ id = $SessionId } }
+        if ($providerName -eq 'antigravity') { $answer = & $agySession.Complete $result.Stdout }
         if ([string]::IsNullOrWhiteSpace($answer)) { throw "AGENT_OUTPUT_EMPTY: $Provider returned no answer." }
         return $answer
     } finally {

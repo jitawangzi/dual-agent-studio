@@ -9,6 +9,12 @@ const { hash, now, workspaceKey } = require('./run-store');
 const {trackProgress,parseTargetedReview}=require('./review-progress');
 
 const {evidenceRefs,coverageDetails,evidenceInstructions}=require('./review-evidence');
+const materials = require('./review-materials');
+const { validateReceipt, aggregate } = require('./review-packages');
+
+const reviewSchema = `Return ONLY one JSON object, no preface or markdown. New issues omit IDs; the engine assigns them.
+{"verdict":"APPROVED|REJECTED|NEEDS_DECISION","summary":"string","scopeComplete":true,"acceptanceComplete":true,"coverage":["actual files/checks"],"issues":[],"verifications":[],"coverageDetails":[{"target":"file/check","status":"CHECKED","checks":"string","limitations":"string"}]}
+Boolean values above describe the schema, not a prefilled verdict. Set completeness honestly. Findings use {file,lineRange,severity:"LOW|MEDIUM|HIGH|CRITICAL",problem,evidence,acceptance,fixSuggestion}; existing bug verifications use {id,result:"RESOLVED|UNRESOLVED|DISPUTED",evidence}. Never approve on developer narrative or missing source/test evidence.`;
 
 const CLOSED = 'VERIFIED_CLOSED';
 const TERMINAL = ['APPROVED', 'FAILED', 'STOPPED', 'INTERRUPTED', 'NEEDS_ATTENTION', 'REJECTED_MAX_ROUNDS'];
@@ -24,6 +30,7 @@ function requiredText(value, field) {
     return value.trim();
 }
 function applyReview(run, report, snapshot) {
+    if (run.reviewMaterials && (!run.reviewMaterials.complete || run.reviewMaterials.binding.snapshot !== snapshot)) throw new Error('REVIEW_MATERIALS_NOT_VALID');
     if (!['APPROVED', 'REJECTED', 'NEEDS_DECISION'].includes(report.verdict) ||
         !Array.isArray(report.issues) || !Array.isArray(report.verifications) ||
         !Array.isArray(report.coverage) || typeof report.scopeComplete !== 'boolean') throw new Error('INVALID_REVIEW_SCHEMA');
@@ -88,7 +95,7 @@ function applyReview(run, report, snapshot) {
     run.cleanRounds = clean ? run.cleanRounds + 1 : 0;
     run.lastReview = { ...report, snapshot, added, reopened, pending: pending.length, approval: run.approval, at: now() };
     run.history.push({ round: run.round, devSubmission: run.currentDevSubmission,
-        reviewVerdict: { ...report, verdict: clean ? 'APPROVED' : 'REJECTED' }, snapshot, approval: run.approval, acceptanceCriteria: run.acceptanceCriteria, testGate:run.testGate, changeEvidence:run.changeEvidence, reviewArtifact:run.lastResponseArtifact });
+        reviewVerdict: { ...report, verdict: clean ? 'APPROVED' : 'REJECTED' }, snapshot, approval: run.approval, acceptanceCriteria: run.acceptanceCriteria, testGate:run.testGate, changeEvidence:run.changeEvidence, reviewMaterials:run.reviewMaterials, reviewArtifact:run.lastResponseArtifact, reviewPromptArtifact:run.lastReviewPromptArtifact });
     return { clean, pending, needsDecision: criteriaBlocked || report.verdict === 'NEEDS_DECISION' || pending.some(b => b.status === 'DISPUTED') };
 }
 async function git(workspace, args, signal) {
@@ -136,6 +143,7 @@ class Workflow {
             return n;
         };
         const normalized = { workspaceRoot, mode, taskPrompt,
+            reviewMaterials: materials.options(config.reviewMaterials),
             feature: String(config.feature || (mode === 'audit' ? '工程审查与修复' : '方案实施')),
             scope: String(plan?.scope || config.scope || '整个工程：自有源码、测试、配置；排除依赖、构建产物与生成文件'),
             verifyCommand: requiredText(config.verifyCommand, 'verifyCommand'),
@@ -160,6 +168,7 @@ class Workflow {
             approval: plan ? { planId: plan.id, ...plan.approval } : null, failures: 0,
             acceptanceCriteria:plan?.requirements||[],planSourceSnapshot:plan?.sourceSnapshot||null,
             createdAt: now(), error: '', lastReview: null };
+        run.materialsVersion = materials.VERSION;
         ensureBudget(run, config.budget);
         this.save(run, 'created');
         return run;
@@ -254,13 +263,16 @@ class Workflow {
         const phase = continuation.fromPhase;
         const checkpoint = continuation.checkpoint;
         const snapshot = await this.snapshot(run.workspaceRoot, signal);
+        const materialSource = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
+        const gateReusable = this.reusableGate(run,snapshot) && (!run.testGate.materialSourceIdentity || run.testGate.materialSourceIdentity === materialSource.snapshot);
         const trustedPhase = checkpoint?.version === 1 && checkpoint.round === run.round && checkpoint.phase === phase;
         // Old DEV records still need developer finalization. Uncertain review evidence is retested.
         run.phase = ['TEST', 'REVIEW', 'TARGET_REVIEW', 'DECIDE', 'COMPLETE'].includes(phase) ||
             (run.mode === 'audit' && phase !== 'DEV') ? 'TEST' : 'DEV';
-        if (trustedPhase && ['REVIEW', 'TARGET_REVIEW', 'DECIDE'].includes(phase) && this.reusableGate(run, snapshot) &&
+        if (trustedPhase && ['REVIEW', 'TARGET_REVIEW', 'DECIDE'].includes(phase) && gateReusable &&
             (phase !== 'DECIDE' || run.pendingReviewDecision?.snapshot === snapshot)) run.phase = phase;
-        if (!this.reusableGate(run, snapshot)) {
+        if (run.phase === 'DECIDE' && run.reviewMaterials && run.reviewMaterials.binding.configIdentity !== hash(JSON.stringify(materials.options(run.config.reviewMaterials)))) run.phase = 'REVIEW';
+        if (!gateReusable) {
             run.cleanRounds = 0;
             run.targetedReview = null;
         }
@@ -271,11 +283,25 @@ class Workflow {
         const active = this.active;
         if (active) { active.controller.abort(); await active.promise.catch(() => {}); active.lease?.release?.(); }
     }
-    decide(id, { note, extraRounds = 4, planId, approvalId }) {
+    decide(id, { note, extraRounds = 4, planId, approvalId, reviewMaterials }) {
         if (this.active) throw new Error('WORKFLOW_BUSY');
         const run = this.store.read('runs', id);
         if (!['NEEDS_ATTENTION', 'REJECTED_MAX_ROUNDS'].includes(run.status)) throw new Error('RUN_NOT_AWAITING_DECISION');
         requiredText(note, 'human decision');
+        if (reviewMaterials !== undefined) {
+            if (!run.materialGaps?.length || !/^REVIEW_MATERIALS_INCOMPLETE/.test(run.error)) throw new Error('RUN_NOT_AWAITING_MATERIAL_SELECTION');
+            const selection=materials.options(reviewMaterials);
+            // Supplements add to the established task scope; they cannot drop
+            // earlier explicit roots merely to escape an incomplete review.
+            selection.paths=materials.options({paths:[...new Set([...run.config.reviewMaterials.paths,...selection.paths])]}).paths;
+            run.config.reviewMaterials = selection;
+            run.decisions = [...(run.decisions || []), {note:note.trim(),at:now(),kind:'REVIEW_MATERIAL_SELECTION'}];
+            run.phase = run.phase === 'TARGET_REVIEW' ? 'TARGET_REVIEW' : 'REVIEW';
+            run.continuationCheckpoint = {version:1,phase:run.phase,round:run.round};
+            run.continuation = {fromPhase:run.phase,requestedAt:now(),checkpoint:run.continuationCheckpoint};
+            this.save(run,'review_material_selection');
+            return this.launch(run);
+        }
         if (!Number.isInteger(extraRounds) || extraRounds < 1 || extraRounds > 20) throw new Error('INVALID_RUN_LIMIT');
         if (run.mode === 'plan') {
             // Human decisions cannot silently expand a previously approved plan.
@@ -306,9 +332,12 @@ class Workflow {
         const invocation = `${run.round}-${role}-${crypto.randomUUID()}`;
         const artifact = name => this.store.file('runs', run.id, `${invocation}.${name}`);
         fs.writeFileSync(artifact('prompt.txt'), prompt);
+        if (role === 'review') run.lastReviewPromptArtifact = path.basename(artifact('prompt.txt'));
         const request = { provider: run.config[`${prefix}Provider`], model: run.config[`${prefix}Model`],
             reasoningEffort: run.config[`${prefix}ReasoningEffort`], sessionId: run[`${prefix}SessionId`],
-            workspaceRoot: run.workspaceRoot, role, prompt, sessionDirectory: path.join(this.store.root, 'sessions') };
+            workspaceRoot: run.workspaceRoot, role, prompt,
+            requireSessionContinuation: role === 'review' && run.config.reviewProvider === 'antigravity' && (run.materialReviewProgress?.parts.length || 0) > 0,
+            sessionDirectory: path.join(this.store.root, 'sessions') };
         // Ledger checkpoints: before the provider, after output, after validation (accept).
         const meta = { stepId: `round-${run.round}:${run.phase}`, role, phase: run.phase, provider: request.provider,
             model: request.model, reasoningEffort: request.reasoningEffort, sessionId: request.sessionId };
@@ -331,7 +360,8 @@ class Workflow {
             } });
     }
     reviewPrompt(run, snapshot) {
-        return `You are the independent reviewer. Read the actual project files in ${run.workspaceRoot}.
+        return `${reviewSchema}
+You are the independent reviewer. Inspect the actual source supplied inline for ${run.workspaceRoot}.
 This is a READ-ONLY review. Do not modify files, commit, or delegate edits. Do not trust the developer's claims.
 Mode: ${run.mode}. Scope: ${run.config.scope}
 Task / approved requirements: ${run.taskPrompt}
@@ -343,7 +373,7 @@ Audit the existing source even if there is NO git diff. Check regressions and ne
 ${run.mode === 'plan' ? 'Verify all approved acceptance criteria. If the scope must change, return NEEDS_DECISION with reasons; do not extend the approved plan.' : ''}
 Known bug inventory (reuse IDs; re-report a closed bug with its ID if it regresses):
 ${JSON.stringify(run.bugs)}
-Latest test evidence: ${JSON.stringify(run.testGate)}
+Latest test evidence: ${JSON.stringify({...run.testGate,output:undefined,outputLocation:'BEGIN_STUDIO_GATE_EVIDENCE_DATA below'})}
 Developer report (untrusted): ${JSON.stringify(run.currentDevSubmission)}
 Targeted verification of this source (independent evidence, still check regressions): ${JSON.stringify(run.targetedReview?.snapshot===snapshot?run.targetedReview:null)}
 For EVERY non-closed bug, provide a verification with concrete code/test evidence. Omission does NOT close a bug.
@@ -355,6 +385,105 @@ Return ONLY JSON:
 "issues":[{"file":"relative path","lineRange":"10-20","severity":"LOW|MEDIUM|HIGH|CRITICAL","problem":"...","evidence":"reproduction or code evidence","acceptance":"how to prove fixed","fixSuggestion":"..."}],
 "verifications":[{"id":"BUG-0001","result":"RESOLVED|UNRESOLVED|DISPUTED","evidence":"..."}]}
 Do not list the same bug in both issues and verifications. APPROVED requires no outstanding confirmed bugs and complete scope.`;
+    }
+    async prepareReviewMaterials(run, snapshot, signal, basePrompt, endInstructions = reviewSchema) {
+        if (!this.reusableGate(run,snapshot)) throw new Error('REVIEW_MATERIAL_GATE_INVALID');
+        const gate = run.testGate;
+        const evidence = fs.readFileSync(this.store.file('runs',run.id,gate.artifact),'utf8');
+        // Restore the exact compact output from the verified artifact, never trust a
+        // separately edited state.output. The full output remains in the run store.
+        gate.output = evidence.slice(-16000); gate.truncated = evidence.length > 16000;
+        if (materials.sensitive(gate.output)) throw new Error('REVIEW_EVIDENCE_UNSAFE: compact test output contains possible credentials; use a gate that does not print secrets.');
+        let before = null;
+        if (run.materialBaseline) {
+            const bytes = fs.readFileSync(this.store.file('runs',run.id,run.materialBaseline.artifact));
+            if (hash(bytes) !== run.materialBaseline.digest) throw new Error('REVIEW_BASELINE_DIGEST_MISMATCH');
+            before = JSON.parse(bytes);
+            if (before.workspaceKey !== run.workspaceKey) throw new Error('REVIEW_BASELINE_WORKSPACE_MISMATCH');
+        }
+        const current = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
+        if (gate.materialSourceIdentity && gate.materialSourceIdentity !== current.snapshot) throw new Error('SOURCE_CHANGED_AFTER_TEST');
+        if (await this.snapshot(run.workspaceRoot,signal) !== snapshot) throw new Error('SOURCE_CHANGED_AFTER_TEST');
+        const material = await materials.prepare({workspace:run.workspaceRoot,before,current,config:run.config.reviewMaterials,
+            gate,evidence,snapshot,signal,basePrompt:basePrompt(),endInstructions,requiredPaths:run.materialScopePaths||[],testScopePaths:run.materialTestScopePaths||null});
+        run.materialScopePaths=material.manifest.coverage.mandatoryPaths;
+        run.materialTestScopePaths=material.manifest.coverage.testScopePaths;
+        if (await this.snapshot(run.workspaceRoot,signal) !== snapshot) throw new Error('SOURCE_CHANGED_DURING_MATERIALS');
+        // Deterministic identity permits reuse only when source, baseline, gate,
+        // evidence, selection, policy and instructions all still match.
+        const existing = run.reviewMaterials;
+        let reused = false;
+        if (existing?.id === material.manifest.id) try {
+            const bytes = fs.readFileSync(this.store.file('runs',run.id,existing.artifact));
+            reused = hash(bytes) === existing.digest && bytes.equals(Buffer.from(JSON.stringify(material,null,2)));
+        } catch {}
+        run.reviewMaterials = reused ? existing : materials.persist(this.store,run,material);
+        this.save(run,reused?'review_materials_reused':'review_materials_prepared');
+        if (!material.manifest.complete) {
+            run.materialGaps = material.manifest.gaps;
+            throw new Error('REVIEW_MATERIALS_INCOMPLETE: Inspect ' + run.reviewMaterials.artifact + '; inspect explicit gaps and supply missing safe context. Required source is packaged into bounded parts automatically.');
+        }
+        run.materialGaps = [];
+        return material;
+    }
+    async reviewMaterialParts(run, material, snapshot, signal, targeted = false) {
+        const multipart = material.parts.length > 1;
+        const pending = run.bugs.filter(b=>b.status!==CLOSED);
+        const identity = hash(JSON.stringify({id:material.manifest.id,round:run.round,phase:run.phase,
+            session:run.reviewSessionId,provider:run.config.reviewProvider,model:run.config.reviewModel,effort:run.config.reviewReasoningEffort}));
+        if(run.materialReviewProgress?.identity!==identity)run.materialReviewProgress={identity,packageId:material.manifest.id,parts:[]};
+        const progress=run.materialReviewProgress;
+        const assertCurrent=async()=>{
+            if(signal.aborted)throw new Error('RUN_CANCELLED');
+            if(snapshot!==await this.snapshot(run.workspaceRoot,signal) || !materials.same(material.sourceManifest,await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths)))throw new Error('SOURCE_CHANGED_DURING_REVIEW');
+            if(!this.reusableGate(run,snapshot))throw new Error('REVIEW_MATERIAL_GATE_INVALID');
+        };
+        const reports=[];
+        for(const part of material.parts) {
+            await assertCurrent();
+            const accept=text=>{
+                const raw=parseObject(text);
+                if(multipart)validateReceipt(raw,material.manifest,part);
+                if(raw.supplementalPaths!==undefined) {
+                    if(!Array.isArray(raw.supplementalPaths)||raw.supplementalPaths.length>80)throw new Error('INVALID_MATERIAL_SUPPLEMENT');
+                    if(raw.supplementalPaths.length) {
+                        if(raw.scopeComplete!==false || raw.verdict==='APPROVED')throw new Error('CONTRADICTORY_MATERIAL_SUPPLEMENT');
+                        materials.options({paths:raw.supplementalPaths.map(p=>{requiredText(p.reason,'supplement reason');return p.path;})});
+                    }
+                }
+                const report=targeted?{...parseTargetedReview(raw,pending,run.testGate,snapshot),materialPart:raw.materialPart,supplementalPaths:raw.supplementalPaths}:raw;
+                // Validate against a disposable clone; no partial bug mutation.
+                if(!targeted)applyReview(JSON.parse(JSON.stringify(run)),report,snapshot);
+                return report;
+            };
+            const cached=progress.parts.find(p=>p.id===part.id);
+            let report;
+            if(cached) {
+                const bytes=fs.readFileSync(this.store.file('runs',run.id,cached.artifact));
+                if(hash(bytes)!==cached.digest)throw new Error('MATERIAL_PART_RESPONSE_DIGEST_MISMATCH');
+                report=accept(bytes.toString('utf8'));
+            } else {
+                report=await this.call(run,'review',part.prompt,signal,accept);
+                await assertCurrent();
+                const artifact=run.lastResponseArtifact;
+                progress.parts.push({id:part.id,artifact,digest:hash(fs.readFileSync(this.store.file('runs',run.id,artifact))),promptArtifact:run.lastReviewPromptArtifact});
+                this.save(run,'review_material_part_completed',{partId:part.id,packageId:material.manifest.id});
+            }
+            reports.push(report);
+            if(report.supplementalPaths?.length) {
+                // Retain the independent response/receipt without applying any
+                // partial findings or bug verifications to the real inventory.
+                run.materialGaps=report.supplementalPaths.map(p=>({path:p.path,reason:'REVIEWER_REQUESTED_CONTEXT',detail:p.reason}));
+                this.save(run,'review_material_supplement_requested',{partId:part.id,requests:run.materialGaps});
+                throw new Error('REVIEW_MATERIALS_INCOMPLETE: Reviewer requires specific supplemental paths: '+JSON.stringify(run.materialGaps)+'. Add them through reviewMaterials.paths; unchanged source/evidence reuses the gate.');
+            }
+        }
+        await assertCurrent();
+        const report=multipart?aggregate(reports,material.manifest,material.parts,pending,targeted):reports[0];
+        run.materialReviewHistory ||= [];
+        run.materialReviewHistory.push({identity,packageId:material.manifest.id,phase:run.phase,round:run.round,parts:JSON.parse(JSON.stringify(progress.parts))});
+        this.save(run,'review_material_parts_completed');
+        return report;
     }
     async drive(run, signal) {
         try {
@@ -372,6 +501,16 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
                 this.save(run, 'phase');
                 if (run.phase === 'DEV') {
                     const beforeDev=await this.snapshot(run.workspaceRoot,signal);
+                    if (!run.materialBaseline && (run.continuation || run.materialsVersion !== materials.VERSION)) run.materialBaselineUnavailable = true;
+                    if (!run.materialBaseline && !run.materialBaselineUnavailable) {
+                        const baseline = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
+                        const confirm = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
+                        if (!materials.same(baseline,confirm) || beforeDev !== await this.snapshot(run.workspaceRoot,signal)) throw new Error('SOURCE_CHANGED_DURING_BASELINE');
+                        const name = 'review-source-before-dev.json';
+                        fs.writeFileSync(this.store.file('runs',run.id,name),JSON.stringify(baseline,null,2));
+                        run.materialBaseline = {artifact:name,digest:hash(fs.readFileSync(this.store.file('runs',run.id,name)))};
+                        this.save(run,'dev_source_baseline');
+                    }
                     const continuationPrompt = run.continuation ? `EXPLICIT CONTINUATION of interrupted ${run.resumeFrom} in the SAME independent developer session.
 Read actual files, persisted evidence and current task state before acting. Preserve already-completed source changes and evidence; do not blindly replay mutations. Finish unfinished implementation, validation reporting and developer/SOP finalization for this task. Obey the target repository's SOP takeover/ownership rules if applicable; do not automatically claim or alter an ownership registry. Do not invent successful tests. Previous output may be partial or unvalidated.
 ` : '';
@@ -403,6 +542,7 @@ Return ONLY JSON {"summary":"changes and validation","needsDecision":false,"fixe
                 }
                 if (run.phase === 'TEST') {
                     const before = await this.snapshot(run.workspaceRoot, signal);
+                    const materialBefore = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
                     if (run.lastReview && run.lastReview.snapshot !== before) run.cleanRounds = 0;
                     const testStartedAt = Date.now();
                     const testTimeoutMs = this.executionTimeout(run, testStartedAt);
@@ -417,12 +557,14 @@ Return ONLY JSON {"summary":"changes and validation","needsDecision":false,"fixe
                     }
                     run.activePid = null;
                     const after = await this.snapshot(run.workspaceRoot, signal);
+                    const materialAfter = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
+                    const sourceChanged = before !== after || !materials.same(materialBefore,materialAfter);
                     const output = `${result.stdout}\n${result.stderr}`;
                     const testArtifact=`tests-${run.round}-${run.failures}-${crypto.randomUUID()}.txt`;
                     fs.writeFileSync(this.store.file('runs', run.id, testArtifact), output);
-                    run.testGate = { status: result.code === 0 && before === after ? 'PASS' : 'FAIL', exitCode: result.code,
+                    run.testGate = { status: result.code === 0 && !sourceChanged ? 'PASS' : 'FAIL', exitCode: result.code,
                         artifact:testArtifact, evidenceDigest:hash(output), truncated:output.length>16000, beforeSnapshot:before, snapshot: after, command: run.config.verifyCommand, output: output.slice(-16000), at: now(),
-                        sourceChanged: before !== after };
+                        sourceChanged, materialSourceIdentity:materialAfter.snapshot };
                     if (run.currentDevSubmission) run.currentDevSubmission.testGateStatus = run.testGate.status;
                     // On the initial audit and on recovery, always inspect before allowing a mutation.
                     if (run.testGate.status !== 'PASS' && !(run.mode === 'audit' && !run.lastReview) && !run.resumeFrom) {
@@ -443,22 +585,23 @@ Return ONLY JSON {"summary":"changes and validation","needsDecision":false,"fixe
                     const before=await this.snapshot(run.workspaceRoot,signal);
                     if(before!==run.testGate.snapshot)throw new Error('SOURCE_CHANGED_AFTER_TEST');
                     const pending=run.bugs.filter(b=>b.status!==CLOSED);
-                    const diff=await git(run.workspaceRoot,['diff','HEAD','--'],signal);
-                    const changes=diff.code===0?diff.stdout.slice(0,32000):'Git diff unavailable (possibly no commits or not a Git repository); inspect actual files.';
-                    const prompt=`TARGETED_REPAIR_REVIEW: Read-only independent verification in ${run.workspaceRoot}. Do not edit, commit or delegate fixes.
+                    const targetedSchema = 'Return ONLY JSON {"summary":"checks and limitations","verifications":[{"id":"BUG-0001","result":"RESOLVED|UNRESOLVED|DISPUTED","evidence":"concrete source/test evidence"}]}. Include every requested ID exactly once. No new issue IDs in this step.';
+                    const makePrompt=()=>`${targetedSchema}
+TARGETED_REPAIR_REVIEW: Read-only independent verification in ${run.workspaceRoot}. Do not edit, commit or delegate fixes.
 For EACH listed issue, inspect its original trigger, acceptance condition, changed source and regression tests. Do not trust developer claims or equate a passing test command with proof. Missing/insufficient evidence means UNRESOLVED; business or design disagreement means DISPUTED. The overall regression review happens separately afterwards.
 Source fingerprint: ${before}
 Original audit and verification evidence: ${JSON.stringify(run.sourceAudit)}
 Issues to verify (exact IDs required): ${JSON.stringify(pending)}
-Test evidence: ${JSON.stringify(run.testGate)}
+Test evidence: ${JSON.stringify({...run.testGate,output:undefined,outputLocation:'BEGIN_STUDIO_GATE_EVIDENCE_DATA below'})}
 Developer claims: ${JSON.stringify(run.currentDevSubmission)}
 Human decisions: ${JSON.stringify(run.decisions||[])}
-Git diff against HEAD (at most 32000 characters; untracked files are not included, inspect them as needed):
-${changes}
+The bounded source package below includes actual files; a HEAD diff is not used as source evidence.
 ${evidenceInstructions}
 Return ONLY JSON {"summary":"checks and limitations","verifications":[{"id":"BUG-0001","result":"RESOLVED|UNRESOLVED|DISPUTED","evidence":"concrete source/test evidence for this acceptance condition"}]}. Include every requested ID exactly once. No new issue IDs in this step.`;
-                    const report=await this.call(run,'review',prompt,signal,text=>parseTargetedReview(parseObject(text),pending,run.testGate,before));
+                    const material = await this.prepareReviewMaterials(run,before,signal,makePrompt,targetedSchema);
+                    const report=await this.reviewMaterialParts(run,material,before,signal,true);
                     if(before!==await this.snapshot(run.workspaceRoot,signal))throw new Error('SOURCE_CHANGED_DURING_REVIEW');
+                    if (!materials.same(material.sourceManifest,await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths))) throw new Error('SOURCE_CHANGED_DURING_REVIEW');
                     if(report.verifications.some(v=>v.result==='RESOLVED')&&run.testGate.status!=='PASS')throw new Error('UNVERIFIED_BUG_CLOSURE');
                     run.targetedReview={...report,responseArtifact:run.lastResponseArtifact,snapshot:before,round:run.round,at:now()};
                     run.targetedReviewHistory||=[];run.targetedReviewHistory.push(run.targetedReview);
@@ -475,8 +618,11 @@ Return ONLY JSON {"summary":"checks and limitations","verifications":[{"id":"BUG
                 if (run.phase === 'REVIEW') {
                     const before = await this.snapshot(run.workspaceRoot, signal);
                     if (before !== run.testGate.snapshot) throw new Error('SOURCE_CHANGED_AFTER_TEST');
-                    const report = await this.call(run, 'review', this.reviewPrompt(run, before), signal, parseObject);
+                    const material = await this.prepareReviewMaterials(run,before,signal,()=>this.reviewPrompt(run,before));
+                    const report = await this.reviewMaterialParts(run,material,before,signal);
                     if (before !== await this.snapshot(run.workspaceRoot, signal)) throw new Error('SOURCE_CHANGED_DURING_REVIEW');
+                    if (!materials.same(material.sourceManifest,await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths))) throw new Error('SOURCE_CHANGED_DURING_REVIEW');
+                    if (!this.reusableGate(run,before)) throw new Error('REVIEW_MATERIAL_GATE_INVALID');
                     if(run.sourceAudit){
                         for(const check of report.verifications||[])if(check.result==='RESOLVED'&&run.bugs.some(b=>b.id===check.id&&b.status!==CLOSED)){
                             if(run.targetedReview?.snapshot!==before||run.targetedReview.round!==run.round||!run.targetedReview.verifications.some(v=>v.id===check.id&&v.result==='RESOLVED'))throw new Error('TARGETED_VERIFICATION_REQUIRED');
@@ -493,7 +639,8 @@ Return ONLY JSON {"summary":"checks and limitations","verifications":[{"id":"BUG
                 }
                 if (run.phase === 'DECIDE') {
                     const { clean, needsDecision, noProgress, summary, snapshot: before } = run.pendingReviewDecision;
-                    if (before !== await this.snapshot(run.workspaceRoot, signal)) {
+                    if (before !== await this.snapshot(run.workspaceRoot, signal) || !this.reusableGate(run,before) ||
+                        (run.testGate.materialSourceIdentity && run.testGate.materialSourceIdentity !== (await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths)).snapshot)) {
                         run.cleanRounds = 0; run.phase = 'TEST'; this.save(run, 'decision_source_changed'); continue;
                     }
                     if (signal.aborted) throw new Error('RUN_CANCELLED');
@@ -530,7 +677,7 @@ Return ONLY JSON {"summary":"checks and limitations","verifications":[{"id":"BUG
                 run.allowedActions = ['INCREASE_BUDGET', 'MANUAL_RESUME'];
                 run.error = error.message;
             } else {
-                run.status = signal.aborted ? 'STOPPED' : 'FAILED'; run.error = error.message;
+                run.status = signal.aborted ? 'STOPPED' : /^REVIEW_MATERIALS_INCOMPLETE/.test(error.message) ? 'NEEDS_ATTENTION' : 'FAILED'; run.error = error.message;
             }
         } finally {
             if (signal.aborted && run.status !== 'APPROVED') run.status = 'STOPPED';

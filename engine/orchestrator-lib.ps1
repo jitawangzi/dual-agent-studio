@@ -76,100 +76,115 @@ function Invoke-CliWithTimeout {
 
     $process = [System.Diagnostics.Process]::new()
     $process.StartInfo = $pinfo
-
-    [void]$process.Start()
-    # Retain the original OS handle throughout watchdog/drain cleanup.
-    $null = $process.Handle
-
-    # 3. Read stdout and stderr asynchronously via Task (safe from Runspace threading issues)
+    $job = $null
+    $started = $false
+    $inputCancellation = [Threading.CancellationTokenSource]::new()
+    $inputTask = $null
     $stdoutTask = $null
-    $stdoutBuffer = [Text.StringBuilder]::new()
+    $stderrTask = $null
     $lineTask = $null
-    if ($OnStdoutLine) { $lineTask = $process.StandardOutput.ReadLineAsync() }
-    else { $stdoutTask = $process.StandardOutput.ReadToEndAsync() }
-    $stderrTask = $process.StandardError.ReadToEndAsync()
-
-    # 4. UTF-8 Stdin Pipeline Input
-    if (-not [string]::IsNullOrEmpty($StdinText)) {
-        try {
-            $inputTask = $process.StandardInput.WriteAsync($StdinText)
-            if (-not $inputTask.Wait([int][Math]::Max(0, [Math]::Min(30000, $DeadlineUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())))) {
-                $process.Kill($true)
-                $process.WaitForExit()
-                $process.Dispose()
-                throw 'STDIN_TIMEOUT: CLI did not consume the prompt.'
+    $stdinClosed = $false
+    $stdoutBuffer = [Text.StringBuilder]::new()
+    $cleanupErrors = [Collections.Generic.List[string]]::new()
+    $failure = $null
+    try {
+        if ($IsWindows) {
+            if (-not ('DualAgentStudio.CliProcessJob' -as [type])) {
+                Add-Type -Path (Join-Path $PSScriptRoot 'cli-process-job.cs')
             }
-        } catch {
-            if ($_.Exception.Message -match 'STDIN_TIMEOUT') { throw }
-            # Early process exit is reported through its exit code below.
+            $job = [DualAgentStudio.CliProcessJob]::new()
         }
-    }
-    try { $process.StandardInput.Close() } catch {}
+        if ($DeadlineUnixMs -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { throw 'EXECUTION_TIMEOUT: CLI deadline exhausted before start.' }
+        $started = $process.Start()
+        if (-not $started) { throw 'AGENT_EXECUTION_FAILED: CLI did not start.' }
+        # Retain the original OS handle. Cleanup never reopens a numeric PID.
+        $null = $process.Handle
+        if ($null -ne $job) { $job.Attach($process) }
 
-    # 5. Process Timeout Watchdog & Tree Kill
-    if ($OnStdoutLine) {
-        try {
-            while ($true) {
-                while ($null -ne $lineTask -and $lineTask.IsCompleted) {
-                    if ($DeadlineUnixMs -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { break }
-                    $line = $lineTask.GetAwaiter().GetResult()
-                    if ($null -eq $line) { $lineTask = $null; break }
-                    [void]$stdoutBuffer.AppendLine($line)
-                    & $OnStdoutLine $line
-                    $lineTask = $process.StandardOutput.ReadLineAsync()
-                }
-                $remainingMs = $DeadlineUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-                if ($remainingMs -le 0) { break }
-                # A process may exit with buffered lines still ready. Drain them
-                # inside this deadline loop, including the final EOF/stderr wait.
-                if ($process.HasExited -and $null -eq $lineTask -and $stderrTask.IsCompleted) { break }
-                if ($process.HasExited) { Start-Sleep -Milliseconds ([int][Math]::Min(10, $remainingMs)) }
-                else { [void]$process.WaitForExit([int][Math]::Min(50, $remainingMs)) }
+        # Read/write tasks do I/O only. PowerShell callbacks always execute on
+        # this calling runspace, interleaved with stdin and deadline checks.
+        if ($OnStdoutLine) { $lineTask = $process.StandardOutput.ReadLineAsync() }
+        else { $stdoutTask = $process.StandardOutput.ReadToEndAsync() }
+        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $inputDeadline = [Math]::Min($DeadlineUnixMs, [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 30000)
+        # Write bytes directly: no StreamWriter buffer/late synchronous flush
+        # during Close, and no continuation can write after cleanup returns.
+        $inputBytes = [Text.UTF8Encoding]::new($false).GetBytes($StdinText)
+        if ($DeadlineUnixMs -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { throw 'EXECUTION_TIMEOUT: CLI deadline exhausted before stdin write.' }
+        $inputTask = $process.StandardInput.BaseStream.WriteAsync($inputBytes, 0, $inputBytes.Length, $inputCancellation.Token)
+        while ($true) {
+            $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            if ($now -ge $DeadlineUnixMs) { throw "EXECUTION_TIMEOUT: $RoleName CLI timed out after $budgetMs milliseconds." }
+            if (-not $stdinClosed) {
+                if ($inputTask.IsCompleted) {
+                    try { $null = $inputTask.GetAwaiter().GetResult() }
+                    catch { throw "STDIN_WRITE_FAILED: CLI did not receive the complete prompt: $($_.Exception.Message)" }
+                    $process.StandardInput.Close()
+                    $stdinClosed = $true
+                } elseif ($now -ge $inputDeadline) { throw 'STDIN_TIMEOUT: CLI did not consume the prompt.' }
             }
-        } catch {
-            if (-not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }
-            $process.Dispose()
-            throw
+            # A finite batch prevents an always-ready stream starving input or
+            # watchdog checks. Callback work must remain short and nonblocking.
+            for ($batch = 0; $batch -lt 64 -and $null -ne $lineTask -and $lineTask.IsCompleted; $batch++) {
+                $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                if ($now -ge $DeadlineUnixMs) { throw "EXECUTION_TIMEOUT: $RoleName CLI stdout drain exceeded its deadline." }
+                if (-not $stdinClosed -and -not $inputTask.IsCompleted -and $now -ge $inputDeadline) { throw 'STDIN_TIMEOUT: CLI did not consume the prompt.' }
+                $line = $lineTask.GetAwaiter().GetResult()
+                if ($null -eq $line) { $lineTask = $null; break }
+                [void]$stdoutBuffer.AppendLine($line)
+                $null = & $OnStdoutLine $line
+                $lineTask = $process.StandardOutput.ReadLineAsync()
+            }
+            if ($stdoutTask -and $stdoutTask.IsFaulted) { $stdoutTask.GetAwaiter().GetResult() }
+            if ($stderrTask.IsFaulted) { $stderrTask.GetAwaiter().GetResult() }
+            $outputComplete = if ($OnStdoutLine) { $null -eq $lineTask } else { $stdoutTask.IsCompleted }
+            # Child exit is insufficient: finish input and drain callbacks and
+            # stderr to EOF within the SAME absolute execution deadline.
+            if ($process.HasExited -and $stdinClosed -and $outputComplete -and $stderrTask.IsCompleted) { break }
+            $remainingMs = [Math]::Min($DeadlineUnixMs, $(if ($stdinClosed) { $DeadlineUnixMs } else { $inputDeadline })) - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            if ($remainingMs -gt 0 -and -not ($lineTask -and $lineTask.IsCompleted)) {
+                Start-Sleep -Milliseconds ([int][Math]::Min(5, $remainingMs))
+            }
         }
-    }
-    $remainingMs = $DeadlineUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $completed = $remainingMs -gt 0 -and $process.WaitForExit([int]$remainingMs)
-    if ($completed -and -not $OnStdoutLine) {
-        $remainingMs = $DeadlineUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-        $completed = $remainingMs -gt 0 -and [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($stdoutTask, $stderrTask), [int][Math]::Max(0, $remainingMs))
-    }
-    if (-not $completed) {
-        $pidToKill = $process.Id
-        Write-Warning "[$RoleName] Execution exceeded timeout budget of $budgetMs milliseconds. Terminating process tree (PID $pidToKill)..."
-        try {
-            if ($process.HasExited) {
-                # Never send taskkill a PID after the original process has exited.
-            } elseif ($IsWindows -or $env:OS -eq "Windows_NT") {
-                & taskkill.exe /F /T /PID $pidToKill 2>&1 | Out-Null
-                if ($LASTEXITCODE -ne 0 -and -not $process.HasExited) { $process.Kill($true) }
-            } else {
-                $process.Kill($true)
+        if ($DeadlineUnixMs -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { throw 'EXECUTION_TIMEOUT: CLI deadline exhausted during final drain.' }
+        $stdoutStr = if ($OnStdoutLine) { $stdoutBuffer.ToString() } else { $stdoutTask.GetAwaiter().GetResult() }
+        $stderrStr = $stderrTask.GetAwaiter().GetResult()
+        $exitCode = $process.ExitCode
+    } catch { $failure = $_ }
+    finally {
+        # Cancel then kill before closing stdin: disposing a writer with a pending
+        # write must never block on a child that is no longer consuming input.
+        try { $inputCancellation.Cancel() } catch { $cleanupErrors.Add($_.Exception.Message) }
+        if ($null -ne $job) {
+            try { $job.StopAndWait() } catch { $cleanupErrors.Add($_.Exception.Message) }
+            try { $job.Dispose() } catch { $cleanupErrors.Add($_.Exception.Message) }
+        }
+        if ($started) {
+            try {
+                if (-not $process.HasExited) { $process.Kill($true) }
+                if (-not $process.WaitForExit(5000)) { throw 'PROCESS_TREE_CLEANUP_TIMEOUT: Original CLI is still active.' }
+            } catch { $cleanupErrors.Add($_.Exception.Message) }
+            # Kill releases pending pipe operations. Dispose the raw streams to
+            # abort reads held open by a failed child, then observe every task.
+            foreach ($stream in @($process.StandardInput.BaseStream, $process.StandardOutput, $process.StandardError)) {
+                try { $stream.Dispose() } catch { $cleanupErrors.Add($_.Exception.Message) }
             }
-        } catch { if (-not $process.HasExited) { $process.Kill($true) } }
-        $process.WaitForExit()
-
-        try {
-            [void][System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]@($stdoutTask, $stderrTask | Where-Object { $null -ne $_ }), 1000)
-        } catch {}
-        try { $stdoutTask.Dispose() } catch {}
-        try { $stderrTask.Dispose() } catch {}
-        try { $process.Dispose() } catch {}
-
-        throw "EXECUTION_TIMEOUT: $RoleName CLI timed out after $budgetMs milliseconds."
+        }
+        foreach ($task in @($inputTask, $lineTask, $stdoutTask, $stderrTask)) {
+            if ($null -eq $task) { continue }
+            try {
+                if (-not $task.IsCompleted -and -not $task.Wait(1000)) { $cleanupErrors.Add('CLI_IO_CLEANUP_TIMEOUT: Pending pipe operation.') }
+            } catch { $null = $task.Exception } # observed failed/cancelled I/O
+            if ($task.IsCompleted) { try { $task.Dispose() } catch { $cleanupErrors.Add($_.Exception.Message) } }
+        }
+        try { $inputCancellation.Dispose() } catch { $cleanupErrors.Add($_.Exception.Message) }
+        try { $process.Dispose() } catch { $cleanupErrors.Add($_.Exception.Message) }
     }
-
-    if ($OnStdoutLine) { $stdoutStr = $stdoutBuffer.ToString() }
-    else { $stdoutStr = $stdoutTask.Result }
-    $exitCode = $process.ExitCode
-    $stderrStr = $stderrTask.Result
-    try { $stdoutTask.Dispose() } catch {}
-    try { $stderrTask.Dispose() } catch {}
-    try { $process.Dispose() } catch {}
+    if ($cleanupErrors.Count) {
+        $reason = if ($null -ne $failure) { $failure.Exception.Message } else { 'CLI_RESOURCE_CLEANUP_FAILED' }
+        throw "$($reason): $($cleanupErrors -join '; ')"
+    }
+    if ($null -ne $failure) { throw $failure }
 
     if (-not [string]::IsNullOrEmpty($stdoutStr)) {
         Write-Host $stdoutStr.TrimEnd() -ForegroundColor Gray

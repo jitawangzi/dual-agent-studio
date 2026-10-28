@@ -17,20 +17,20 @@ function fixture(t,agent){
 test('repair explicitly verifies every old issue before a separate overall regression review',async t=>{
     const steps=[];const f=fixture(t,async req=>{
         if(req.role==='dev'){steps.push('dev');return dev;}
-        const targeted=req.prompt.startsWith('TARGETED_REPAIR_REVIEW');steps.push(targeted?'target':'overall');
-        if(targeted){assert.match(req.prompt,/null returns empty/);assert.match(req.prompt,/Test evidence/);assert.match(req.prompt,/Git diff/);}
+        const targeted=req.prompt.includes('\nTARGETED_REPAIR_REVIEW:');steps.push(targeted?'target':'overall');
+        if(targeted){assert.match(req.prompt,/null returns empty/);assert.match(req.prompt,/Test evidence/);assert.match(req.prompt,/SOURCE_FILE_DATA/);}
         return JSON.stringify(review({verifications:[check()]}));
     });
     const run=await f.finish();assert.equal(run.status,'APPROVED');assert.deepEqual(steps,['dev','target','overall']);assert.equal(run.targetedReviewHistory.length,1);assert.equal(run.bugs[0].status,'VERIFIED_CLOSED');
 });
 test('missing targeted items and contradictory overall closure cannot close bugs',async t=>{
     for(const missing of [true,false]){
-        const f=fixture(t,async req=>req.role==='dev'?dev:JSON.stringify(req.prompt.startsWith('TARGETED_REPAIR_REVIEW')?review({verifications:missing?[]:[check('UNRESOLVED')]}):review({verifications:[check()]})));
+        const f=fixture(t,async req=>req.role==='dev'?dev:JSON.stringify(req.prompt.includes('\nTARGETED_REPAIR_REVIEW:')?review({verifications:missing?[]:[check('UNRESOLVED')]}):review({verifications:[check()]})));
         const run=await f.finish();assert.equal(run.status,'FAILED');assert.match(run.error,missing?/INCOMPLETE_TARGETED_REVIEW/:/TARGETED_VERIFICATION_REQUIRED/);assert.notEqual(run.bugs[0].status,'VERIFIED_CLOSED');
     }
 });
 test('targeted disputes pause before overall review and retain per-issue evidence',async t=>{
-    let overall=0;const f=fixture(t,async req=>{if(req.role==='dev')return dev;if(!req.prompt.startsWith('TARGETED_REPAIR_REVIEW'))overall++;return JSON.stringify(review({verifications:[check('DISPUTED')]}));});
+    let overall=0;const f=fixture(t,async req=>{if(req.role==='dev')return dev;if(!req.prompt.includes('\nTARGETED_REPAIR_REVIEW:'))overall++;return JSON.stringify(review({verifications:[check('DISPUTED')]}));});
     const run=await f.finish();assert.equal(run.status,'NEEDS_ATTENTION');assert.equal(overall,0);assert.equal(run.attention.reason,'TARGETED_DISPUTE');assert.equal(run.bugs[0].status,'DISPUTED');
 });
 
@@ -44,7 +44,7 @@ test('interrupted targeted review reuses the unchanged verified gate without rep
     const ready=new Promise(resolve=>{entered=resolve;});
     const f=fixture(t,async(req,{signal})=>{
         if(req.role==='dev'){devCalls++;return dev;}
-        if(req.prompt.startsWith('TARGETED_REPAIR_REVIEW')&&++targetCalls===1){
+        if(req.prompt.includes('\nTARGETED_REPAIR_REVIEW:')&&++targetCalls===1){
             entered();return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(new Error('RUN_CANCELLED')),{once:true}));
         }
         return JSON.stringify(review({verifications:[check()]}));
@@ -71,7 +71,7 @@ test('a source change requires fresh individual verification even for previously
  let targeted=false;
  const f=fixture(t,async req=>{
   if(req.role==='dev')return dev;
-  if(req.prompt.startsWith('TARGETED_REPAIR_REVIEW')){targeted=true;assert.match(req.prompt,/BUG-0001/);}
+  if(req.prompt.includes('\nTARGETED_REPAIR_REVIEW:')){targeted=true;assert.match(req.prompt,/BUG-0001/);}
   return JSON.stringify(review({verifications:[check()]}));
  });
  f.run.bugs[0].status='VERIFIED_CLOSED';f.run.bugs[0].history=[{status:'VERIFIED_CLOSED',snapshot:'old-source',at:'2026-01-01',evidence:'old proof'}];

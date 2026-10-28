@@ -1,0 +1,199 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('fs'),path=require('path');
+const {createFixture}=require('./helpers/studio-fixture');
+const {Workflow}=require('../engine/workflow');
+const {RunStore,hash}=require('../engine/run-store');
+const M=require('../engine/review-materials');
+function write(f,file,text){const dest=path.join(f.workspace,file);fs.mkdirSync(path.dirname(dest),{recursive:true});fs.writeFileSync(dest,text);}
+function rows(prompt){return prompt.split('\n').filter(x=>x.startsWith('SOURCE_FILE_DATA ')).map(x=>JSON.parse(x.slice(17)));}
+function receipt(req){return JSON.parse(req.prompt.split('\n').find(x=>x.startsWith('MATERIAL_PART ')).slice(14));}
+function answer(req,extra={}){return JSON.stringify({verdict:'APPROVED',summary:'Actual supplied source checked',scopeComplete:true,acceptanceComplete:true,coverage:['actual chunks'],coverageDetails:[],issues:[],verifications:[],materialPart:receipt(req),...extra});}
+function engine(f,agent,extra={}){return new Workflow(f.store,{agent,command:async()=>({code:0,stdout:'PASS recorded test evidence',stderr:''}),...extra});}
+function create(e,f,extra={}){write(f,'other.js','module.exports=2;\n');return e.create({workspaceRoot:f.workspace,mode:'audit',taskPrompt:'Review both actual modules',verifyCommand:'node --check app.js',reviewProvider:'antigravity',reviewModel:'gemini-3.8-flash-high',reviewReasoningEffort:'high',maxRounds:1,cleanRoundsRequired:1,reviewMaterials:{paths:['app.js','other.js'],maxFiles:1},...extra});}
+async function finish(e,r){e.launch(r);await e.active.promise;return e.store.read('runs',r.id);}
+async function prepare(f,config={},extra={}){return M.prepare({workspace:f.workspace,config,gate:{artifact:'test.txt'},evidence:'TEST EVIDENCE',basePrompt:'STRICT JSON\nTEST EVIDENCE',endInstructions:'STRICT JSON END',snapshot:'fixture',...extra});}
+
+test('navigation is auditable optional context; precise test relevance avoids composition-root fanout and unresolved unrelated tests',async t=>{
+    const f=createFixture(t);
+    write(f,'README.md','[old results](docs/old.md) [runtime](.studio/log.json)\n');
+    write(f,'docs/old.md','[more](more.md)');write(f,'docs/more.md','historical');
+    write(f,'unit.js',"require('./app');");
+    write(f,'tests/unit.test.js',"require('../unit');");
+    write(f,'composition.js',"require('./app');require('./a');require('./b');require('./c');");
+    for(const p of ['a.js','b.js','c.js'])write(f,p,'module.exports=1;');
+    write(f,'tests/composition.test.js',"require('../composition');");
+    write(f,'tests/unrelated.test.js','require(dynamic);');
+    const m=await prepare(f,{paths:['README.md','app.js']});
+    assert.equal(m.manifest.complete,true,JSON.stringify(m.manifest.gaps));
+    const files=m.manifest.files.map(f=>f.path);
+    assert(files.includes('unit.js'));assert(files.includes('tests/unit.test.js'));
+    for(const file of ['composition.js','tests/composition.test.js','tests/unrelated.test.js','docs/old.md','docs/more.md'])assert(!files.includes(file),file);
+    assert(m.manifest.externalReferences.some(r=>r.target==='.studio/log.json'&&r.reason==='DOCUMENTATION_NAVIGATION_NOT_REQUIRED_SOURCE'));
+    assert(m.manifest.testSelection.some(r=>r.path==='tests/composition.test.js'&&r.reason==='NO_RESOLVED_ROOT_REFERENCE'));
+    // Forward runtime closure has no fanout cutoff.
+    const forward=await prepare(f,{paths:['composition.js']});
+    for(const p of ['app.js','a.js','b.js','c.js'])assert(forward.manifest.files.some(f=>f.path===p));
+});
+
+test('explicit engineering context hashes exact allowed files without hidden traversal; runtime names/content and junctions remain blocked',async t=>{
+    const f=createFixture(t),sop='.ai-workspace/context/coding-style.md';
+    write(f,sop,'Use clear names.\n');write(f,'.ai-workspace/runtime/owner.json','DO_NOT_READ');
+    assert(!(await M.manifest(f.workspace)).entries.some(e=>e.path===sop));
+    const config={paths:['app.js',sop]},m=await prepare(f,config);
+    assert(m.manifest.complete);assert(rows(m.prompt).some(r=>r.path===sop&&r.sha256===hash(Buffer.from('Use clear names.\n'))));
+    assert(!m.prompt.includes('DO_NOT_READ'));assert(!m.sourceManifest.entries.some(e=>e.path.includes('/runtime/')));
+    write(f,sop,'Use clear names and tests.');
+    assert(!M.same(m.sourceManifest,await M.manifest(f.workspace,null,config.paths)));
+    for(const p of ['.ai-workspace/context/runtime.md','.ai-workspace/context/permissions.md','.ai-workspace/context/session-policy.md','.ai-workspace/registry.json','.ai-workspace/context/nested/style.md'])assert.throws(()=>M.options({paths:[p]}),/UNSAFE/);
+    write(f,sop,'password=DO_'+'NOT_EXPOSE_123456789');
+    const blocked=await prepare(f,config);assert(!blocked.manifest.complete);assert(!blocked.prompt.includes('DO_NOT_EXPOSE'));
+    const outside=path.join(f.root,'outside');fs.mkdirSync(outside);fs.writeFileSync(path.join(outside,'style.md'),'OUTSIDE');
+    fs.symlinkSync(outside,path.join(f.workspace,'.ai-workspace','context','link'),process.platform==='win32'?'junction':'dir');
+    assert.throws(()=>M.safeFile(fs.realpathSync(f.workspace),'.ai-workspace/context/link/style.md'),/LINK/);
+    fs.unlinkSync(path.join(f.workspace,sop));fs.symlinkSync(path.join(outside,'style.md'),path.join(f.workspace,sop));
+    await assert.rejects(prepare(f,config),/LINK/);
+});
+
+test('representative Java source/dependency/resource graph is completely reconstructed from bounded compact chunks with honest lines',async t=>{
+    const f=createFixture(t);
+    const service='src/main/java/com/acme/Service.java',helper='src/main/java/com/acme/Helper.java';
+    write(f,service,'package com.acme; import com.acme.Helper; public class Service {\r\n'+Array.from({length:1800},(_,i)=>`  int value${i}() { return Helper.value(${i}); }`).join('\r\n')+'\r\n}\r\n');
+    write(f,helper,'package com.acme; public class Helper { static int value(int v) { return v; } }\n');
+    write(f,'src/test/java/com/acme/ServiceTest.java','package com.acme; import com.acme.Service; class ServiceTest { void test() { getResourceAsStream("/case.json"); } }');
+    write(f,'src/test/resources/case.json','{"expected":1}');
+    write(f,'README.md','[history](docs/history.md)');write(f,'docs/history.md','[runtime](../.studio/owner.json)');
+    const m=await prepare(f,{paths:[service,'README.md'],maxPromptChars:18000,maxFileChars:6000});
+    assert(m.manifest.complete,JSON.stringify(m.manifest.gaps));assert(m.parts.length>1);
+    assert(m.parts.every(p=>p.prompt.length<=18000));
+    const all=m.parts.flatMap(p=>rows(p.prompt));
+    for(const file of m.manifest.files){
+        const chunks=all.filter(r=>r.path===file.path).sort((a,b)=>a.startLine-b.startLine);
+        let next=1;for(const c of chunks){assert.equal(c.startLine,next);assert.equal(c.endLine-c.startLine+1,c.lines.length);assert.equal(c.sha256,hash(fs.readFileSync(path.join(f.workspace,file.path))));next=c.endLine+1;}
+        assert.deepEqual(chunks.flatMap(c=>c.lines),fs.readFileSync(path.join(f.workspace,file.path),'utf8').split(/\r\n|\n|\r/));
+    }
+    assert(m.manifest.files.some(f=>f.path==='src/test/resources/case.json'));
+    assert(!m.manifest.files.some(f=>f.path==='docs/history.md'));
+    assert(all.filter(c=>c.path===service).length>1);
+    const fixed=await prepare(f,{paths:[helper],maxPromptChars:1000},{basePrompt:'e'.repeat(2000)});
+    assert(!fixed.manifest.complete);assert(fixed.manifest.gaps.some(g=>g.reason==='WHOLE_PROMPT_BUDGET'));
+    const evidenceBound=await prepare(f,{paths:[helper],maxPromptChars:5000},{evidence:'EXECUTED_EVIDENCE'.repeat(1500)});
+    assert(!evidenceBound.manifest.complete);assert(evidenceBound.manifest.gaps.some(g=>g.reason==='WHOLE_PROMPT_BUDGET'));
+    assert(evidenceBound.parts.every(p=>p.prompt.length<=5000));
+});
+
+test('multipart rejection keeps issue union and prevents one partial verification from closing a bug',async t=>{
+    const f=createFixture(t);let n=0;
+    const issue=(file,problem)=>({file,lineRange:'1',severity:'HIGH',problem,evidence:'Actual source trigger',acceptance:'Regression proves fixed',fixSuggestion:'Repair trigger'});
+    const e=engine(f,async req=>{n++;return answer(req,{verdict:n===1?'REJECTED':'APPROVED',issues:n===1?[issue('app.js','First finding'),issue('other.js','Second finding')]:[],verifications:[{id:'BUG-0001',result:n===1?'UNRESOLVED':'RESOLVED',evidence:'Partial evidence'}]});});
+    const r=create(e,f);r.bugs=[{id:'BUG-0001',status:'AWAITING_VERIFICATION',history:[]}];
+    const saved=await finish(e,r);assert.equal(saved.status,'REJECTED_MAX_ROUNDS',saved.error);assert.equal(n,2);
+    assert.equal(saved.bugs[0].status,'OPEN');assert.equal(saved.bugs.length,3);
+    assert.equal(saved.lastReview.issues.length,2);assert.equal(saved.materialReviewProgress.parts.length,2);
+});
+
+test('missing or invalid partial receipts/JSON/coverage cannot approve or mutate bugs',async t=>{
+    for(const mode of ['missing','wrong-package','missing-chunk','preface','contradictory']){
+        const f=createFixture(t);let n=0;
+        const e=engine(f,async req=>{n++;const r=JSON.parse(answer(req,{verifications:[{id:'BUG-0001',result:'RESOLVED',evidence:'Part source claim'}]}));
+            if(n===2){if(mode==='missing')delete r.materialPart;if(mode==='wrong-package')r.materialPart.packageId='stale';if(mode==='missing-chunk')r.materialPart.coverage=[];if(mode==='contradictory')r.coverageDetails=[{target:'source',status:'UNCHECKED',checks:'missing',limitations:'missing'}];}
+            return (n===2&&mode==='preface'?'Result:\n':'')+JSON.stringify(r);});
+        const r=create(e,f);r.bugs=[{id:'BUG-0001',status:'OPEN',history:[]}];const saved=await finish(e,r);
+        assert.equal(saved.status,'FAILED',mode+': '+saved.error);assert.equal(saved.bugs[0].status,'OPEN');assert.equal(saved.history.length,0);assert.equal(saved.materialReviewProgress.parts.length,1);
+        assert.equal(saved.callLedger.attempts.at(-1).status,'INVALID_RESPONSE');
+    }
+});
+
+async function interrupted(t){
+    const f=createFixture(t);let entered;const ready=new Promise(r=>{entered=r;});let n=0;
+    const e=engine(f,async(req,{signal})=>{n++;if(n===1)return answer(req);entered();return new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(Error('RUN_CANCELLED')),{once:true}));});
+    const r=create(e,f);e.launch(r);await ready;await e.stop();
+    assert.equal(f.store.read('runs',r.id).materialReviewProgress.parts.length,1);
+    return {f,r};
+}
+test('persisted multipart resume reuses validated parts only on the same source, evidence, config and reviewer session',async t=>{
+    const {f,r}=await interrupted(t);let calls=0;
+    const store=new RunStore(f.store.root),fresh=new Workflow(store,{agent:async req=>{calls++;assert.equal(receipt(req).partId,'part-2');return answer(req);},command:async()=>{throw Error('gate must be reused');}});
+    fresh.recover();fresh.resume(r.id);await fresh.active.promise;
+    const saved=store.read('runs',r.id);assert.equal(saved.status,'APPROVED',saved.error);assert.equal(calls,1);assert.equal(saved.materialReviewProgress.parts.length,2);
+});
+test('source mutation between parts invalidates the gate and every old part on resume; response tampering fails closed',async t=>{
+    for(const mode of ['source','config','session','response']){
+        const {f,r}=await interrupted(t);const old=f.store.read('runs',r.id);const oldId=old.reviewMaterials.id;
+        if(mode==='source')write(f,'app.js','const updated=3;');
+        if(mode==='config'){old.config.reviewMaterials.paths.push('extra.js');write(f,'extra.js','extra');}
+        if(mode==='session')old.reviewSessionId='new-independent-session';
+        if(mode==='response')fs.writeFileSync(f.store.file('runs',r.id,old.materialReviewProgress.parts[0].artifact),'{}');
+        f.store.save('runs',old);
+        let tests=0,calls=0;const fresh=engine(f,async req=>{calls++;return answer(req);},{command:async()=>{tests++;return {code:0,stdout:'FRESH current gate',stderr:''};}});
+        fresh.resume(r.id);await fresh.active.promise;const saved=f.store.read('runs',r.id);
+        if(mode==='response'){assert.equal(saved.status,'FAILED');assert.match(saved.error,/RESPONSE_DIGEST/);assert.equal(calls,0);}
+        else {assert.equal(saved.status,'APPROVED',saved.error);assert(calls>=2);assert.equal(tests,mode==='session'?0:1);if(mode!=='session')assert.notEqual(saved.reviewMaterials.id,oldId);}
+    }
+});
+test('mutation during a part and provider failure preserve completed part evidence without accepting a whole review',async t=>{
+    for(const mode of ['mutation','provider']){
+        const f=createFixture(t);let n=0;const e=engine(f,async req=>{n++;if(n===2){if(mode==='mutation')write(f,'app.js','changed');else throw Error('PROVIDER_FAILURE');}return answer(req);});
+        const saved=await finish(e,create(e,f));assert.equal(saved.status,'FAILED');assert.equal(saved.history.length,0);assert.equal(saved.materialReviewProgress.parts.length,1);
+        assert.match(saved.error,mode==='mutation'?/SOURCE_CHANGED_DURING_REVIEW/:/PROVIDER_FAILURE/);
+    }
+});
+
+test('targeted verification also aggregates every part before an overall review can close an existing bug',async t=>{
+    const f=createFixture(t);let targeted=0,overall=0;
+    const e=engine(f,async req=>{
+        if(req.prompt.includes('TARGETED_REPAIR_REVIEW:')){
+            targeted++;
+            return JSON.stringify({summary:'Part verification',materialPart:receipt(req),verifications:[{id:'BUG-0001',result:targeted===1?'UNRESOLVED':'RESOLVED',evidence:'Only this part inspected'}]});
+        }
+        overall++;return answer(req,{verifications:[{id:'BUG-0001',result:'RESOLVED',evidence:'Overall claim cannot override targeted gap'}]});
+    });
+    const r=create(e,f);r.sourceAudit={id:'original-audit'};r.bugs=[{id:'BUG-0001',status:'OPEN',history:[]}];
+    const saved=await finish(e,r);assert.equal(targeted,2);assert.equal(overall,2);
+    assert.equal(saved.targetedReview.verifications[0].result,'UNRESOLVED');assert.equal(saved.bugs[0].status,'OPEN');
+    assert.equal(saved.status,'FAILED');assert.match(saved.error,/TARGETED_VERIFICATION_REQUIRED/);
+});
+
+test('multipart transport respects existing provider call budgets and finite package ceilings',async t=>{
+    const f=createFixture(t);let n=0;const e=engine(f,async req=>{n++;return answer(req);});
+    const saved=await finish(e,create(e,f,{budget:{maxAttempts:1}}));
+    assert.equal(saved.status,'STOPPED',saved.error);assert.match(saved.error,/BUDGET_EXHAUSTED/);assert.equal(n,1);
+    assert.equal(saved.materialReviewProgress.parts.length,1);assert.equal(saved.history.length,0);
+    const g=createFixture(t);
+    for(let i=0;i<33;i++)write(g,`source-${i}.js`,'const value=1;');
+    const material=await prepare(g,{maxFiles:1});
+    assert(!material.manifest.complete);assert(material.manifest.gaps.some(g=>g.reason==='PART_COUNT_LIMIT'));
+    assert(material.parts.length<=32);assert(material.parts.every(p=>p.prompt.length<=150000));
+});
+
+test('JS task roots and explicit broad-barrel tests retain mandatory files while deep module graphs stay bounded',async t=>{
+    const f=createFixture(t);
+    write(f,'app.js',"require('./critical');");write(f,'critical.js',"require('./deep');");write(f,'deep.js',"require('./tail');");write(f,'tail.js','module.exports=1;');
+    write(f,'tests/selected.test.js',"require('./helpers/barrel');");
+    write(f,'tests/helpers/barrel.js',Array.from({length:40},(_,i)=>`require('../../subsystems/module${i}');`).join('\n'));
+    for(let i=0;i<40;i++)write(f,`subsystems/module${i}.js`,'module.exports=1;\n'.repeat(200));
+    const before=await M.manifest(f.workspace);write(f,'deep.js',"require('./tail');\nmodule.exports=2;");
+    const m=await prepare(f,{paths:['app.js','tests/selected.test.js']},{before});
+    assert(m.manifest.complete,JSON.stringify(m.manifest.gaps));
+    for(const p of ['app.js','critical.js','deep.js','tail.js','tests/selected.test.js','tests/helpers/barrel.js'])assert(m.manifest.files.some(f=>f.path===p&&f.status==='SUPPLIED'),p);
+    assert(m.manifest.files.some(f=>f.path==='deep.js'&&f.role==='TASK_CHANGED'));
+    assert(!m.manifest.files.some(f=>f.path.startsWith('subsystems/')));
+    assert.equal(m.manifest.contextFrontier.filter(r=>r.from==='tests/helpers/barrel.js').length,40);
+    assert(m.parts.every(p=>p.prompt.length<=150000));assert.equal(m.parts.length,1);
+    assert(m.manifest.coverage.mandatoryPaths.includes('tests/selected.test.js'));
+});
+
+test('multipart frontier metadata accompanies each supplied source and retains every declared deeper edge',async t=>{
+    const f=createFixture(t);write(f,'app.js',"require('./context-a');");write(f,'other.js',"require('./context-b');");
+    for(const name of ['a','b']){write(f,`context-${name}.js`,Array.from({length:12},(_,i)=>`require('./${name}${i}');`).join('\n'));for(let i=0;i<12;i++)write(f,`${name}${i}.js`,'module.exports=1;');}
+    const m=await prepare(f,{paths:['app.js','other.js'],maxFiles:1});assert(m.manifest.complete);assert(m.parts.length>1);
+    const all=[];
+    for(const part of m.parts){
+        const files=new Set(rows(part.prompt).map(r=>r.path));
+        const declared=JSON.parse(part.prompt.split('\n').find(l=>l.startsWith('CONTEXT_FRONTIER_DATA ')).slice(22));
+        assert(declared.every(r=>files.has(r.from)));all.push(...declared);
+        assert(part.prompt.length<=150000);
+    }
+    assert.deepEqual(all,m.manifest.contextFrontier);assert.equal(all.length,24);
+});

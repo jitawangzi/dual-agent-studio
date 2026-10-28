@@ -21,6 +21,10 @@ try {
             else { $arguments.DeadlineUnixMs = $value }
         }
     }
+    if ($request.ContainsKey('requireSessionContinuation')) {
+        if ($request['requireSessionContinuation'] -isnot [bool]) { throw 'INVALID_SESSION_CONTINUATION: Expected boolean.' }
+        $arguments.RequireSessionContinuation = $request['requireSessionContinuation']
+    }
     $answer = Invoke-AgentText @arguments
     [IO.File]::WriteAllText($OutputPath, [string]$answer, [Text.UTF8Encoding]::new($false))
     exit 0

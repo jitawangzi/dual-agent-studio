@@ -174,9 +174,11 @@ test('developer scope questions pause even without a fixes array', async t => {
 });
 
 test('source changes between clean rounds reset the completion streak', async t => {
-    const { store, workspace } = fixture(t); let calls = 0;
-    const engine = new Workflow(store, { snapshot: async () => ++calls <= 4 ? 'old' : 'new', command: pass,
-        agent: async () => JSON.stringify(review()) });
+    const { store, workspace } = fixture(t); let source = 'old';
+    const engine = new Workflow(store, { snapshot: async () => source, command: pass,
+        agent: async () => JSON.stringify(review()), emit: (type,run) => {
+            if (type === 'run_update' && run.phase === 'TEST' && run.round === 2) source = 'new';
+        } });
     const run = await finish(engine, engine.create(config(workspace)));
     assert.equal(run.status, 'APPROVED');
     assert.equal(run.history.length, 3);

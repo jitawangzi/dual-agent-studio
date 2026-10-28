@@ -226,6 +226,7 @@ test('AGY deadline replacement also preserves original HEAD legacy argument shap
     const source = fs.readFileSync(path.join(__dirname, '../engine/provider-adapters.ps1'), 'utf8');
     const streamArgs = "@('--dangerously-skip-permissions', '--print-timeout', '25m', '--input-format', 'stream-json', '--output-format', 'stream-json', '--print=')";
     assert.equal(source.split(streamArgs).length, 2);
+    fs.copyFileSync(path.join(__dirname, '../engine/agy-session.ps1'), path.join(f.root, 'agy-session.ps1'));
     fs.writeFileSync(adapter, source.replace(streamArgs, "@('--dangerously-skip-permissions', '--print-timeout', '25m', '--print', '')"));
     const script = path.join(f.root, 'legacy.ps1'), output = path.join(f.root, 'legacy-result.json');
     const quote = value => "'" + value.replace(/'/g, "''") + "'";
@@ -238,8 +239,8 @@ $answer = Invoke-AgentText -Provider antigravity -Prompt legacy -WorkspaceRoot $
     const result = await execute('pwsh', ['-NoProfile', '-File', script], { timeoutMs: 15000 });
     assert.equal(result.code, 0, result.stderr);
     const answer = JSON.parse(fs.readFileSync(output, 'utf8'));
-    assert.deepEqual(answer.arguments.slice(3, 5), ['--print', '']);
-    assert(!answer.arguments.includes('--input-format'));
+    assert.deepEqual(answer.arguments.slice(3, 8), ['--input-format', 'stream-json', '--output-format', 'stream-json', '--print=']);
+    assert(answer.arguments.includes('--input-format'), 'HEAD legacy shape must gain authoritative native-session protocol');
     const ms = Number(answer.deadline.replace(/ms$/, ''));
     assert(ms > 3500000 && ms <= 3600000, answer.deadline);
 });
@@ -409,6 +410,7 @@ for (const staysAlive of [false, true]) {
         const quote = value => "'" + value.replace(/'/g, "''") + "'";
         fs.writeFileSync(script, `
 . ${quote(path.join(__dirname, '../engine/orchestrator-lib.ps1'))}
+if($IsWindows){Add-Type -Path ${quote(path.join(__dirname, '../engine/cli-process-job.cs'))}}
 $script:seen = 0
 $failure = ''
 $clock = [Diagnostics.Stopwatch]::StartNew()
