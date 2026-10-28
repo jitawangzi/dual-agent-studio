@@ -118,6 +118,105 @@ test('persisted multipart resume reuses validated parts only on the same source,
     fresh.recover();fresh.resume(r.id);await fresh.active.promise;
     const saved=store.read('runs',r.id);assert.equal(saved.status,'APPROVED',saved.error);assert.equal(calls,1);assert.equal(saved.materialReviewProgress.parts.length,2);
 });
+
+for(const change of ['unchanged','source'])test(`direct selected consumer test survives preparation and failed REVIEW resume: ${change}`,async t=>{
+    const f=createFixture(t),testPath='tests/consumer.test.js';
+    write(f,'consumer.js',"module.exports=require('./app');\n");
+    write(f,testPath,"require('../consumer');\n");
+    write(f,'unrelated.js','const preExistingDirty=9;\n');
+    const baselineBytes=fs.readFileSync(path.join(f.workspace,'unrelated.js'));
+    const requests=[];let devCalls=0,tests=0;
+    const e=engine(f,async req=>{
+        if(req.role==='dev'){
+            devCalls++;write(f,'app.js','const value=2;\n');
+            return JSON.stringify({summary:'Updated app only',needsDecision:false,fixes:[]});
+        }
+        requests.push(req);
+        if(receipt(req).partId==='part-2')throw Error('PROVIDER_INVALID_ARGUMENT_400');
+        return answer(req);
+    },{command:async()=>{tests++;return {code:0,stdout:'original exact gate evidence',stderr:''};}});
+    const r=create(e,f,{mode:'direct',reviewMaterials:{paths:['app.js'],maxFiles:2}});
+    const failed=await finish(e,r);
+    assert.equal(failed.status,'FAILED',failed.error);assert.equal(failed.phase,'REVIEW');
+    assert.match(failed.error,/PROVIDER_INVALID_ARGUMENT_400/);assert.equal(failed.history.length,0);
+    assert.equal(failed.materialReviewProgress.parts.length,1);assert.equal(requests.length,2);
+    const originalMaterial=fs.readFileSync(f.store.file('runs',r.id,failed.reviewMaterials.artifact));
+    const material=JSON.parse(originalMaterial);
+    assert.equal(material.parts.length,2);assert.equal(material.manifest.selectionMode,'DEV_BASELINE_CHANGES');
+    assert.equal(material.manifest.files.find(f=>f.path===testPath).role,'RELEVANT_TEST');
+    assert(material.manifest.testSelection.some(s=>s.path===testPath&&s.reason==='RESOLVED_ROOT_DEPENDENCY_OR_CONVENTIONAL_NAME'));
+    assert(!material.manifest.files.some(f=>f.path==='unrelated.js'));
+    const completed=structuredClone(failed.materialReviewProgress.parts[0]);
+    const receiptBytes=fs.readFileSync(f.store.file('runs',r.id,completed.artifact));
+    const promptBytes=fs.readFileSync(f.store.file('runs',r.id,completed.promptArtifact));
+    const gateBytes=fs.readFileSync(f.store.file('runs',r.id,failed.testGate.artifact));
+    const baseline=structuredClone(failed.materialBaseline),progress=structuredClone(failed.materialReviewProgress);
+    const store=new RunStore(f.store.root),resumedRequests=[];
+    const fresh=new Workflow(store,{agent:async req=>{
+        assert.equal(req.role,'review','DEV must never replay');resumedRequests.push(req);return answer(req);
+    },command:async()=>{tests++;assert.equal(change,'source','unchanged gate must never replay');return {code:0,stdout:'fresh source gate evidence',stderr:''};}});
+    // Repeated preparation uses precisely the same input gate and instructions.
+    // Compare entire persisted bytes, including roles, selection metadata and prompts.
+    for(let i=0;i<2;i++){
+        const repeated=await fresh.prepareReviewMaterials(failed,failed.testGate.snapshot,new AbortController().signal,()=>fresh.reviewPrompt(failed,failed.testGate.snapshot));
+        assert(Buffer.from(JSON.stringify(repeated,null,2)).equals(originalMaterial),'repeated material must preserve every original byte');
+        assert.deepEqual(failed.materialReviewProgress,progress);
+    }
+    if(change==='source')write(f,'app.js','const value=3;\n');
+    fresh.resume(r.id);await fresh.active.promise;
+    const saved=store.read('runs',r.id);
+    assert.equal(saved.status,'APPROVED',saved.error);assert.equal(devCalls,1);
+    assert.equal(tests,change==='unchanged'?1:2);
+    assert.equal(resumedRequests.length,change==='unchanged'?1:2);
+    assert.equal(resumedRequests[0].sessionId,failed.reviewSessionId);
+    assert.deepEqual(saved.materialBaseline,baseline);
+    assert.deepEqual(fs.readFileSync(path.join(f.workspace,'unrelated.js')),baselineBytes);
+    if(change==='unchanged'){
+        assert.deepEqual(saved.reviewMaterials,failed.reviewMaterials);
+        assert.deepEqual(saved.testGate,failed.testGate);
+        assert.equal(receipt(resumedRequests[0]).partId,'part-2');
+        assert.equal(resumedRequests[0].prompt,requests[1].prompt);
+        assert.deepEqual(saved.materialReviewProgress.parts[0],completed);
+    }else{
+        assert.notEqual(saved.reviewMaterials.id,failed.reviewMaterials.id);
+        assert.notEqual(saved.testGate.artifact,failed.testGate.artifact);
+        assert.equal(receipt(resumedRequests[0]).partId,'part-1');
+        assert.notDeepEqual(saved.materialReviewProgress.parts[0],completed);
+    }
+    assert.deepEqual(fs.readFileSync(store.file('runs',r.id,failed.reviewMaterials.artifact)),originalMaterial);
+    assert.deepEqual(fs.readFileSync(store.file('runs',r.id,completed.artifact)),receiptBytes);
+    assert.deepEqual(fs.readFileSync(store.file('runs',r.id,completed.promptArtifact)),promptBytes);
+    assert.deepEqual(fs.readFileSync(store.file('runs',r.id,failed.testGate.artifact)),gateBytes);
+});
+test('Java automatic test metadata remains deterministic while supplements and real binding changes invalidate the package',async t=>{
+    const f=createFixture(t),source='src/main/java/task/Service.java',consumer='src/main/java/client/Consumer.java',testPath='src/test/java/checks/CleanupTest.java';
+    write(f,source,'package task; public class Service { int value=1; }');
+    write(f,consumer,'package client; import task.Service; public class Consumer { Service service; }');
+    write(f,testPath,'package checks; import client.Consumer; class CleanupTest { Consumer consumer; }');
+    write(f,'supplement.js','module.exports=1;');
+    write(f,'tests/unrelated.test.js',"require('../supplement');");
+    const before=await M.manifest(f.workspace);
+    write(f,source,'package task; public class Service { int value=2; }');
+    const config={paths:[source]},first=await prepare(f,config,{before});
+    assert(first.manifest.complete,JSON.stringify(first.manifest.gaps));
+    assert.equal(first.manifest.files.find(f=>f.path===testPath).role,'RELEVANT_TEST');
+    const retained={before,requiredPaths:first.manifest.coverage.mandatoryPaths,testScopePaths:first.manifest.coverage.testScopePaths};
+    assert.deepEqual(await prepare(f,config,retained),first);
+    const supplement=await prepare(f,{paths:[source,'supplement.js']},retained);
+    assert.notEqual(supplement.manifest.id,first.manifest.id);
+    assert(supplement.manifest.files.some(f=>f.path==='supplement.js'&&f.role==='EXPLICIT'));
+    assert.equal(supplement.manifest.files.find(f=>f.path===testPath).role,'RELEVANT_TEST');
+    assert(!supplement.manifest.files.some(f=>f.path==='tests/unrelated.test.js'),'supplement must not redefine task-test roots');
+    const next={...retained,requiredPaths:supplement.manifest.coverage.mandatoryPaths,testScopePaths:supplement.manifest.coverage.testScopePaths};
+    assert.deepEqual(await prepare(f,{paths:[source,'supplement.js']},next),supplement);
+    for(const extra of [
+        {gate:{artifact:'new-gate.txt'}},{evidence:'different executed evidence'},
+        {basePrompt:'different review instructions'},{endInstructions:'different schema'},
+        {before:null}
+    ])assert.notEqual((await prepare(f,config,{...retained,...extra})).manifest.id,first.manifest.id);
+    assert.notEqual((await prepare(f,{...config,maxFiles:1},retained)).manifest.id,first.manifest.id);
+});
+
 test('source mutation between parts invalidates the gate and every old part on resume; response tampering fails closed',async t=>{
     for(const mode of ['source','config','session','response']){
         const {f,r}=await interrupted(t);const old=f.store.read('runs',r.id);const oldId=old.reviewMaterials.id;

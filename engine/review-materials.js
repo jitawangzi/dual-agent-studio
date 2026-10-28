@@ -286,7 +286,8 @@ async function prepare({ workspace, before, current, config:input, gate, evidenc
     const changed = changes ? sort(new Set([...changes.added,...changes.modified,...changes.deleted])) : [];
     const selectionMode = !before ? (config.paths.length ? 'EXPLICIT_AUDIT' : 'FULL_SAFE_WORKSPACE_AUDIT') : changed.length ? 'DEV_BASELINE_CHANGES' : config.paths.length ? 'NO_DEV_DELTA_EXPLICIT_AUDIT' : 'NO_DEV_DELTA_FULL_SAFE_WORKSPACE_AUDIT';
     const roots = before && changed.length ? changed : config.paths.length ? config.paths : start.entries.filter(e=>!e.reason || (['LINK_NOT_ALLOWED','HASH_SIZE_LIMIT'].includes(e.reason) && TEXT.test(e.path))).map(e=>e.path);
-    const requested = new Map([...roots,...config.paths,...requiredPaths.map(relative)].map(p=>[p, changed.includes(p)?'TASK_CHANGED':config.paths.includes(p)?'EXPLICIT':'AUDIT_SOURCE']));
+    const retainedPaths = requiredPaths.map(relative);
+    const requested = new Map([...roots,...config.paths].map(p=>[p, changed.includes(p)?'TASK_CHANGED':config.paths.includes(p)?'EXPLICIT':'AUDIT_SOURCE']));
     // Test relevance follows proven references through thin consumers. Failed
     // parsing and composition-root fanout never make every test relevant.
     // Supplemental context must not redefine task relevance around a generic
@@ -328,6 +329,11 @@ async function prepare({ workspace, before, current, config:input, gate, evidenc
             testSelection.push({path:e.path,reason:'UNRESOLVED_UNSELECTED_TEST',detail:error.message});
         }
     }
+    // Retained coverage is an output of the previous preparation, not a new
+    // selection. Recompute automatic test roles/selection first so an unchanged
+    // resume produces identical metadata and prompt bytes. Explicit supplements
+    // still come from config.paths; retain any other earlier mandatory source.
+    for (const file of retainedPaths) if (!requested.has(file)) requested.set(file,'AUDIT_SOURCE');
     const files = [], gaps = [], sources = [], externalReferences = [], requiredReferences = [], contextFrontier = [];
     const mandatoryPaths=sort(requested.keys());
     const depths=new Map(mandatoryPaths.map(p=>[p,0]));
