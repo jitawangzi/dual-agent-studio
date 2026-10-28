@@ -137,11 +137,70 @@ function content(root, entry, config) {
     if (bytes.includes(0)) throw new Error('BINARY_CONTENT');
     let text;
     try { text = new TextDecoder('utf-8', { fatal:true, ignoreBOM:true }).decode(bytes); } catch { throw new Error('NON_UTF8_CONTENT'); }
-    if (sensitive(text)) throw new Error('POSSIBLE_SECRET_CONTENT');
+    if (sensitive(text, entry.path)) throw new Error('POSSIBLE_SECRET_CONTENT');
     return text;
 }
-function sensitive(text) {
-    return /-----BEGIN [^-]*(?:PRIVATE KEY|CERTIFICATE)-----|jdbc:[a-z]+:|(?:password|api[_-]?key|client[_-]?secret|access[_-]?token)["']?\s*[=:]\s*["']?(?!\$|process\.|env\.|<|["']|null\b|false\b|true\b)[a-z0-9+/_=-]{12,}/i.test(text);
+function jdbcLiteralRanges(text, file) {
+    // Deliberately finite Java grammar, not a URL sanitizer or filename override.
+    // Unicode escapes preprocess Java lexical structure; text blocks need a real
+    // parser. Neither receives an exception, even for otherwise safe literals.
+    if (!/(?:^|\/)src\/(?:main|test)\/java\/.+\.java$/.test(file || '') || /\\u+[0-9a-f]{4}|"""/i.test(text)) return [];
+    const testSource = /(?:^|\/)src\/test\/java\//.test(file), code = [];
+    const lex = /\/\/[^\r\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\\r\n])*"|'(?:\\[\s\S]|[^'\\\r\n])*'|[A-Za-z_$][\w$]*|[^\s]/g;
+    for (const m of text.matchAll(lex)) if (!m[0].startsWith('//') && !m[0].startsWith('/*')) code.push({value:m[0],start:m.index,end:m.index+m[0].length});
+    const at = i => code[i]?.value, ranges = [], loops = [];
+    const prefix='jdbc:mysql://', quoted=suffix=>JSON.stringify(prefix+suffix);
+    const tails = new Set(['"socketTimeout=0"','"connectTimeout=3000"','"autoReconnect=true"','"socketFactory=custom"','"propertiesTransform=custom"']);
+    if (testSource) for (let i=0;i<code.length;i++) {
+        if (at(i)!=='for' || at(i+1)!=='(' || at(i+2)!=='String' || !/^[A-Za-z_$][\w$]*$/.test(at(i+3)||'') ||
+            [':','new','String','[',']','{'].some((v,j)=>at(i+4+j)!==v)) continue;
+        const variable=at(i+3); let j=i+10, count=0;
+        while(tails.has(at(j))) { count++; j++; if(at(j)!==',')break; j++; }
+        if (!count || at(j)!=='}' || at(j+1)!==')' || at(j+2)!=='{') continue;
+        const start=j+3; let depth=1; j=start;
+        for(;j<code.length && depth;j++) { if(at(j)==='{')depth++; if(at(j)==='}')depth--; }
+        if(depth)continue;
+        const end=j-1;
+        // The loop-local tail may only be consumed by the exact URL expression.
+        // Assignments, shadowing, mutations and other dynamic uses fail closed.
+        if(code.slice(start,end).some((t,k)=>t.value===variable &&
+            !(at(start+k-1)==='+' && at(start+k-2)===quoted('localhost/test?') && at(start+k+1)===','))) continue;
+        loops.push({start,end,variable});
+    }
+    for(let i=0;i<code.length;i++) {
+        const literal=at(i);
+        const structural=literal===quoted('') && at(i-3)==='.' && at(i-2)==='startsWith' && at(i-1)==='(' && at(i+1)===')';
+        const validationArgument=at(i-2)==='validateUrl' && at(i-1)==='(';
+        const synthetic=testSource && validationArgument && [quoted('localhost/test'),quoted('host1,host2/test'),JSON.stringify('jdbc:'+'mysql:loadbalance://localhost/test')].includes(literal) && at(i+1)===',';
+        const finiteQuery=testSource && validationArgument && literal===quoted('localhost/test?') && at(i+1)==='+' && at(i+3)===',' &&
+            loops.some(loop=>i>=loop.start && i<loop.end && at(i+2)===loop.variable);
+        if(structural || synthetic || finiteQuery)ranges.push(code[i]);
+    }
+    return ranges;
+}
+function sensitive(text, sourcePath = null) {
+    const secrets = /-----BEGIN [^-]*(?:PRIVATE KEY|CERTIFICATE)-----|(?:password|api[_-]?key|client[_-]?secret|access[_-]?token)["']?\s*[=:]\s*["']?(?!\$|process\.|env\.|<|["']|null\b|false\b|true\b)[a-z0-9+/_=-]{12,}/i;
+    if (secrets.test(text)) return true;
+    // Classification only: transport always retains the original bytes/lines.
+    // No source context is supplied for gate output, so it gets no exceptions.
+    let residual='', end=0;
+    const ranges=jdbcLiteralRanges(text,sourcePath);
+    // A raw, exactly delimited MySQL protocol prefix has no endpoint/database/auth.
+    // Only JS string syntax and Markdown inline code qualify. Never decode to
+    // grant an exception; complete URLs and all other markers remain residual.
+    const js=/\.[cm]?js$/.test(sourcePath||'');
+    const bare=js ? /(["'])([^"'\r\n\\]*)\1/g : /\.md$/.test(sourcePath||'') ? /`([^`\r\n\\]*)`/g : null;
+    if(bare)for(const m of text.matchAll(bare))if(m[js?2:1]==='jdbc:mysql://')ranges.push({start:m.index,end:m.index+m[0].length});
+    for(const range of ranges.sort((a,b)=>a.start-b.start)) { residual+=text.slice(end,range.start); end=range.end; }
+    residual+=text.slice(end);
+    for(let pass=0;pass<8;pass++) {
+        if (/jdbc:[a-z][a-z0-9_-]*:/i.test(residual)) return true;
+        const decoded=residual.replace(/\\u+([0-9a-f]{4})|\\x([0-9a-f]{2})|%([0-9a-f]{2})/gi,(_,u,x,p)=>String.fromCharCode(parseInt(u||x||p,16)))
+            .replace(/\\([\\/:])/g,'$1');
+        if(decoded===residual)return false;
+        residual=decoded;
+    }
+    return true; // Excessive nested encoding is unknown, never certified safe.
 }
 // Small lexical reader, not a compiler. Ignore comments/string contents when
 // discovering executable imports; fixture source strings must not become imports.

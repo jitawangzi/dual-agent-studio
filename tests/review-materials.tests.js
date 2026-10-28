@@ -26,6 +26,177 @@ async function prepare(f,extra={}) {
     return M.prepare({workspace:f.workspace,current:source,snapshot:'test-snapshot',gate:{artifact:'gate.txt'},evidence:'exact passing evidence',basePrompt:'STRICT JSON\n',endInstructions:'STRICT JSON END',...extra});
 }
 
+const jdbcMain='game/src/main/java/cn/game/Boundary.java';
+const jdbcTest='game/src/test/java/cn/game/BoundaryTest.java';
+// Explicit synthetic security fixtures: protocol and fake endpoint/option components
+// stay readable here; the assembled runtime inputs still exercise the real guard.
+const mysqlPrefix='jdbc:mysql://';
+const jdbcScheme='jdbc:';
+const privateKeyMarker=['-----BEGIN','PRIVATE KEY-----'].join(' ');
+// Exact literals and finite query-tail construction from the reported Java test.
+const jdbcLoop=`for (String tail : new String[]{"socketTimeout=0","connectTimeout=3000","autoReconnect=true","socketFactory=custom","propertiesTransform=custom"}) {
+    Assertions.assertThrows(SQLException.class,()->Boundary.validateUrl("${mysqlPrefix}localhost/test?"+tail,properties,2000));
+}`;
+const jdbcSafe=[
+    [jdbcMain,`if (url == null || !url.startsWith("${mysqlPrefix}")) { throw new SQLException("INVALID"); }`],
+    ...[mysqlPrefix+'localhost/test',mysqlPrefix+'host1,host2/test',jdbcScheme+'mysql:loadbalance://localhost/test'].map(url=>[jdbcTest,`validateUrl("${url}",properties,2000);`]),
+    [jdbcTest,jdbcLoop],
+    [jdbcTest,jdbcLoop.replace(/\btail\b/g,'option')]
+];
+const jdbcUnsafe=[
+    mysqlPrefix+'deployment.example.invalid/test',mysqlPrefix+'localhost/payments',
+    mysqlPrefix+'127.0.0.1/test',mysqlPrefix+'localhost:3306/test',
+    mysqlPrefix+'localhost.evil.invalid/test',mysqlPrefix+'host1,real.example.invalid/test',
+    mysqlPrefix+'user:fake@localhost/test',mysqlPrefix+'fake@localhost/test',
+    mysqlPrefix+'localhost/test?password=fake',mysqlPrefix+'localhost/test?user=fake',
+    mysqlPrefix+'localhost/test?%70assword=fake',mysqlPrefix+'localhost/test;password=fake',
+    mysqlPrefix+'local%68ost/test',mysqlPrefix+'localhost/test#fake',
+    mysqlPrefix+'localhost/test/extra',mysqlPrefix+'localhost/test?socketTimeout=0',
+    jdbcScheme+'mysql:loadbalance://real.example.invalid/test',jdbcScheme+'postgresql://localhost/test',
+    jdbcScheme+'h2:mem:test',jdbcScheme+'unknown:value',jdbcScheme.toUpperCase()+'MYSQL://localhost/test',
+    mysqlPrefix+'localhost/test\\u003fpassword=fake',jdbcScheme+'mysql:\\/\\/localhost/test',
+    jdbcScheme.slice(0,-1)+'\\u003a'+'mysql://localhost/test','\\u006a'+'dbc'+':mysql://localhost/test',
+    jdbcScheme.replace('j','%6a').replace(':','%3a')+'mysql%3a//localhost/test',mysqlPrefix+'localhost/test\\npassword=fake'
+];
+test('JDBC exact structural and synthetic Java source literals prepare with complete byte-bound coverage',async t=>{
+    const f=createFixture(t);
+    for(const [file,body] of jdbcSafe) {
+        const source='package cn.game; class Boundary { void check() { '+body+' } }\r\n';
+        write(f,file,source);
+        assert.equal(M.sensitive(source,file),false,body);
+        const m=await prepare(f,{config:{paths:[file]}});
+        assert(m.manifest.complete,JSON.stringify(m.manifest.gaps));
+        const chunks=m.parts.flatMap(p=>rows(p.prompt)).filter(c=>c.path===file);
+        assert.equal(chunks[0].sha256,hash(Buffer.from(source)));
+        assert.deepEqual(chunks.flatMap(c=>c.lines),source.split(/\r\n|\n|\r/));
+    }
+    t.diagnostic(`${jdbcSafe.length} positive forms prepared with original hashes/lines`);
+});
+test('JDBC unknown endpoints, credentials, encodings and unverified concatenations fail closed end-to-end',async t=>{
+    const f=createFixture(t);
+    const unsafe=[...jdbcUnsafe.map(url=>`validateUrl("${url}",properties,2000);`),
+        `url.startsWith("${mysqlPrefix}"+endpoint);`,
+        `String url="${mysqlPrefix}";`,
+        `validateUrl("${mysqlPrefix}localhost/test"+"?password=fake");`,
+        `validateUrl("${mysqlPrefix}localhost/test?"+tail);`,
+        `String base="${mysqlPrefix}localhost/test"; String url=base+"?password=fake";`,
+        `validateUrl(("${mysqlPrefix}localhost/test")+"?password=fake");`,
+        `validateUrl("${mysqlPrefix}localhost/test".concat("?password=fake"));`,
+        `validateUrl("${mysqlPrefix}localhost/test" /* query */ + "?password=fake");`,
+        `validateUrl("${mysqlPrefix}localhost/test?"+unknown,properties,2000);`,
+        `otherCall("${mysqlPrefix}localhost/test",properties,2000);`,
+        `validateUrl(prefix+"${mysqlPrefix}localhost/test");`,
+        `// url.startsWith("${mysqlPrefix}")`,
+        `String json="\\"${mysqlPrefix}localhost/test\\"";`,
+        jdbcLoop.replace('socketTimeout=0','password=fake'),
+        jdbcLoop.replace('socketTimeout=0','%70assword=fake'),
+        jdbcLoop.replace('socketTimeout=0','socketTimeout=0&password=fake'),
+        jdbcLoop.replace('new String[]{','tails /* new String[]{ */'),
+        jdbcLoop.replace('Assertions.assertThrows','tail="password=fake"; Assertions.assertThrows'),
+        jdbcLoop.replace('+tail,','+tail+extra,'),
+        jdbcLoop.replace('+tail,','+(tail),'),
+        jdbcLoop.replace('+tail,','+tail.concat("&password=fake"),'),
+        jdbcLoop.replace('+tail,','+tail++,'),
+        jdbcLoop+` validateUrl("${mysqlPrefix}localhost/test?"+tail);`,
+        jdbcLoop+` String other="${mysqlPrefix}deployment.example.invalid/real";`,
+        jdbcLoop+' String password='+JSON.stringify('FAKE_TEST_SENTINEL_12345')+';',
+        jdbcLoop+' '+privateKeyMarker
+    ];
+    for(const [i,body] of unsafe.entries()) {
+        const source='class Boundary { void check() { '+body+' } }';write(f,jdbcTest,source);
+        assert.equal(M.sensitive(source,jdbcTest),true,'unsafe case '+i);
+        const m=await prepare(f,{config:{paths:[jdbcTest]}});
+        assert(!m.manifest.complete,'unsafe case '+i);
+        assert.equal(m.manifest.files.find(x=>x.path===jdbcTest).reason,'POSSIBLE_SECRET_CONTENT');
+        assert(!m.parts.flatMap(p=>rows(p.prompt)).some(c=>c.path===jdbcTest));
+    }
+    for(const [,source] of jdbcSafe) {
+        assert(M.sensitive(source),'Gate output has no source exception');
+        for(const file of ['config.json','docs/example.md','tests/fixture.txt','main.java'])assert(M.sensitive(source,file),file);
+    }
+    for(const [,source] of jdbcSafe.slice(1))assert(M.sensitive(source,jdbcMain),'Synthetic URLs require test-source context');
+    t.diagnostic(`${unsafe.length} unsafe forms blocked by classifier AND material preparation`);
+    // Partial non-URL sentinels were never deployment URLs. Retain that existing
+    // behavior instead of creating unrelated new gaps in prior mandatory tests.
+    assert.equal(M.sensitive('String sentinel="jdbc:do-not-print";',jdbcTest),false);
+});
+test('JDBC self-review supplies all three actual current task files byte-exactly through material preparation',async()=>{
+    const workspace=path.resolve(__dirname,'..');
+    const paths=['docs/review-materials.md','engine/review-materials.js','tests/review-materials.tests.js'];
+    const current=await M.manifest(workspace);
+    const input={workspace,current,requiredPaths:paths,config:{paths},snapshot:current.snapshot,
+        gate:{artifact:'readiness-only-not-a-test-gate'},evidence:'READINESS ONLY: no test gate or provider was invoked',
+        basePrompt:'Inspect current task source',endInstructions:'Readiness only; independent review is pending'};
+    const material=await M.prepare(input);
+    assert(material.manifest.complete,JSON.stringify(material.manifest.gaps));
+    const chunks=material.parts.flatMap(p=>rows(p.prompt));
+    for(const file of paths) {
+        assert(material.manifest.coverage.mandatoryPaths.includes(file),file);
+        const item=material.manifest.files.find(f=>f.path===file);
+        assert.equal(item.status,'SUPPLIED',file);
+        const bytes=fs.readFileSync(M.safeFile(fs.realpathSync(workspace),file));
+        assert.equal(item.sha256,hash(bytes));
+        const supplied=chunks.filter(c=>c.path===file).sort((a,b)=>a.startLine-b.startLine);
+        let next=1;
+        for(const chunk of supplied) { assert.equal(chunk.startLine,next);assert.equal(chunk.sha256,item.sha256);next=chunk.endLine+1; }
+        const lines=supplied.flatMap(c=>c.lines);
+        assert.deepEqual(lines,bytes.toString('utf8').split(/\r\n|\n|\r/));
+        assert(['\r\n','\n','\r'].some(eol=>Buffer.from(lines.join(eol)).equals(bytes)),file+' original bytes');
+    }
+    assert.deepEqual(await M.prepare(input),material);
+});
+
+test('JDBC bare source prefixes have no endpoint; complete or encoded URLs and credentials still block JS and Markdown',async t=>{
+    const f=createFixture(t);
+    const safe=[['lib/rules.js',`const prefix=${JSON.stringify(mysqlPrefix)};`],['docs/rules.md','Bare protocol `'+mysqlPrefix+'` has no endpoint.'],
+        ['lib/rules.cjs',"const prefix='"+mysqlPrefix+"';"],['lib/rules.mjs',`const prefix=${JSON.stringify(mysqlPrefix)};`]];
+    for(const [file,source] of safe) {
+        write(f,file,source);
+        assert.equal(M.sensitive(source,file),false);
+        const m=await prepare(f,{config:{paths:[file]}});
+        assert(m.manifest.complete,JSON.stringify(m.manifest.gaps));
+        assert.deepEqual(m.parts.flatMap(p=>rows(p.prompt)).filter(c=>c.path===file).flatMap(c=>c.lines),[source]);
+        assert(M.sensitive(source),'Gate output retains its original denial');
+        for(const other of ['config.json','tests/fixture.txt',jdbcMain])assert(M.sensitive(source,other),other);
+    }
+    const unsafe=[...jdbcUnsafe,mysqlPrefix+'?password=fake',mysqlPrefix+';user=fake',mysqlPrefix+'@',mysqlPrefix+'%68ost/test',
+        mysqlPrefix.replace(':','%3a'),mysqlPrefix.replace(':','\\u003a'),mysqlPrefix.replace(':','\\x3a')];
+    for(const file of ['lib/rules.js','docs/rules.md'])for(const [i,url] of unsafe.entries()) {
+        // Fully assembled unsafe literals are tested, not the readable fixture construction.
+        const source=file.endsWith('.md')?'`'+url+'`':`const endpoint=${JSON.stringify(url)};`;
+        write(f,file,source);
+        assert(M.sensitive(source,file),file+' unsafe '+i);
+        const m=await prepare(f,{config:{paths:[file]}});
+        assert(!m.manifest.complete);assert(m.manifest.gaps.some(g=>g.path===file&&g.reason==='POSSIBLE_SECRET_CONTENT'));
+    }
+    for(const file of ['lib/rules.js','docs/rules.md'])for(const suffix of [
+        'const password='+JSON.stringify('FAKE_TEST_SENTINEL_12345')+';', privateKeyMarker
+    ]) {
+        const source=safe[file.endsWith('.md')?1:0][1]+'\n'+suffix;
+        assert(M.sensitive(source,file),'Whole-source credential guard');
+        write(f,file,source);
+        const m=await prepare(f,{config:{paths:[file]}});
+        assert(!m.manifest.complete);assert(m.manifest.gaps.some(g=>g.path===file&&g.reason==='POSSIBLE_SECRET_CONTENT'));
+    }
+});
+
+test('JDBC actual reported Java files are accepted read-only with their original byte hashes',{
+    skip:!process.env.STUDIO_JDBC_READONLY_WORKSPACE
+},async()=>{
+    const root=fs.realpathSync(process.env.STUDIO_JDBC_READONLY_WORKSPACE);
+    const expected=[
+        ['game/src/main/java/cn/game/games/net/game/helper/PaymentDatabaseBoundary.java','b72d09a814939b29fa645b953a5ac7eac978ae919a5ed12305ec944b26f6543f'],
+        ['game/src/test/java/cn/game/games/net/game/helper/PaymentDatabaseBoundaryTest.java','2bc49ac9ac4810efd773749163e6bf6aaf96b31486a3734f14472765a2e7bfa8']
+    ];
+    const current=await M.manifest(root);
+    for(const [file,digest] of expected) {
+        const bytes=fs.readFileSync(M.safeFile(root,file));assert.equal(hash(bytes),digest);
+        assert.equal(M.sensitive(bytes.toString('utf8'),file),false,file);
+        assert.equal(M.content(root,current.entries.find(e=>e.path===file)),bytes.toString('utf8'));
+        assert.equal(hash(fs.readFileSync(M.safeFile(root,file))),digest);
+    }
+});
+
 test('DEV-start manifest separates pre-existing dirty work; actual changed/untracked source, tests, dependencies, fixtures and docs reach reviewer',async t=>{
     const f=createFixture(t);
     git(f,'init'); write(f,'other.js','const baseline = 1;\n'); git(f,'add','.'); git(f,'commit','-m','fixture');
