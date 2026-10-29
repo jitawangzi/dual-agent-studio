@@ -161,8 +161,16 @@ function Invoke-AgentText {
                 }.GetNewClosure()
                 $arguments = @('exec')
                 if ($nativeSession) { $arguments += @('resume', $nativeSession.id) }
-                $arguments += @('--json', '--skip-git-repo-check', '-c', 'approval_policy="never"')
-                $sandbox = if ($readOnly) { 'read-only' } else { 'workspace-write' }
+                $arguments += @('--json', '--skip-git-repo-check')
+                $codexDev = $Role -ceq 'dev'
+                if ($codexDev) {
+                    # Approval routing does not widen the sandbox. Require native support
+                    # before enabling individual command reviews, including on resume.
+                    $capability = Invoke-CliWithTimeout -ExecutablePath $command.Source -Arguments @('exec', '--help') -StdinText '' -WorkingDirectory $WorkspaceRoot -EnvironmentVariables $envMap -RoleName 'Codex auto-review capability' -TimeoutSeconds 60 -DeadlineUnixMs $DeadlineUnixMs
+                    if ($capability.ExitCode -ne 0 -or -not $capability.Stdout.Contains('--approve-for-me')) { throw 'CODEX_AUTO_REVIEW_UNSUPPORTED: Codex development requires native automatic approval review support.' }
+                    $arguments += @('-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="auto_review"')
+                } else { $arguments += @('-c', 'approval_policy="never"') }
+                $sandbox = if ($codexDev) { 'workspace-write' } else { 'read-only' }
                 $arguments += @('-c', "sandbox_mode=`"$sandbox`"")
                 if ($Role -in @('audit','verify-finding') -or $Role -like 'plan-*') {
                     # Sandbox policy does not restrict MCP/app tools. Disable them for this

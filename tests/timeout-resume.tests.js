@@ -277,6 +277,7 @@ test('Codex native thread is checkpointed before timeout and reused by the next 
     const f = fakeAgy(t);
     fs.writeFileSync(path.join(f.root, 'codex.ps1'), `
 $prompt = [Console]::In.ReadToEnd()
+if ($args -contains '--help') { [Console]::Out.WriteLine('--approve-for-me'); exit 0 }
 if ($prompt -eq 'malformed') { [Console]::Out.WriteLine('not-json'); exit 0 }
 [Console]::Out.WriteLine('{"type":"thread.started","thread_id":"native-checkpoint-thread"}')
 if ($prompt -eq 'sleep') { Start-Sleep -Seconds 15 }
