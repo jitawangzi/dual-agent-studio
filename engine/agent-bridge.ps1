@@ -12,6 +12,12 @@ try {
         Role = $request['role']
     }
     if ($request['sessionDirectory']) { $arguments.SessionDirectory = $request['sessionDirectory'] }
+    if ($request['provider'] -eq 'antigravity' -and $request['role'] -eq 'review') {
+        $expectedSchema = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($RequestPath))) 'review-schema.json'
+        if ($request['responseSchemaPath'] -isnot [string] -or [IO.Path]::GetFullPath($request['responseSchemaPath']) -cne $expectedSchema) { throw 'INVALID_AGY_REVIEW_SCHEMA: Expected invocation-owned schema path.' }
+        $arguments.ResponseSchemaPath = $expectedSchema
+        if ($request.ContainsKey('reviewOutputKind')) { $arguments.ReviewOutputKind = $request['reviewOutputKind'] }
+    }
     foreach ($field in @('timeoutMs', 'deadlineUnixMs')) {
         if ($request.ContainsKey($field)) {
             $value = $request[$field]

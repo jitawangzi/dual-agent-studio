@@ -3,7 +3,8 @@ function Initialize-AgyNativeSession {
     param(
         [object[]]$CliArguments, [string]$Prompt, [string]$WorkspaceRoot,
         [string]$Role, [string]$SessionId, [string]$SessionFile,
-        [bool]$RequireSessionContinuation = $false
+        [bool]$RequireSessionContinuation = $false, [string]$SchemaPolicy = '',
+        [Collections.IDictionary]$ExpectedSchema
     )
     # Also works on HEAD's legacy --print '' arguments. Never change permissions,
     # model, effort, mode or deadline while ensuring the identity-bearing protocol.
@@ -23,11 +24,16 @@ function Initialize-AgyNativeSession {
         $inputIndex -lt 0 -or $outputIndex -lt 0 -or $transport[$inputIndex + 1] -cne 'stream-json' -or
         $transport[$outputIndex + 1] -cne 'stream-json' -or $transport -notcontains '--print=') { throw 'INVALID_AGY_ARGUMENTS: Native identity requires stream-json transport.' }
     $binding = @{ version = 1; provider = 'antigravity'; workspaceRoot = [IO.Path]::GetFullPath($WorkspaceRoot); role = $Role; sessionId = $SessionId }
+    if ($SchemaPolicy) { $binding.schemaPolicy = $SchemaPolicy }
+    if ($SchemaPolicy -and (-not $ExpectedSchema -or $ExpectedSchema.Count -eq 0)) { throw 'INVALID_AGY_REVIEW_SCHEMA: Schema policy requires the expected contract.' }
+    if ($ExpectedSchema -and -not $SchemaPolicy) { throw 'INVALID_AGY_REVIEW_SCHEMA: Expected schema requires a policy binding.' }
+    $jsonEqual = if ($SchemaPolicy) { ${function:Test-AgyJsonEqual} } else { $null }
     $state = @{ id = $null; seenIdentity = $false; linesSeen = 0 }
     if ($RequireSessionContinuation -and -not $SessionId) { throw 'AGY_SESSION_REQUIRED: Multipart continuation requires a logical session.' }
     if ($SessionId -and (Test-Path -LiteralPath $SessionFile)) {
         try { $saved = Get-Content -LiteralPath $SessionFile -Raw | ConvertFrom-Json -AsHashtable } catch { throw 'AGY_SESSION_INVALID: Unreadable native session record.' }
         if ($saved -isnot [Collections.IDictionary]) { throw 'AGY_SESSION_INVALID: Expected bound native session record.' }
+        if ($saved['schemaPolicy'] -cne $SchemaPolicy -and ($saved['schemaPolicy'] -or $SchemaPolicy)) { throw 'AGY_SESSION_BINDING_MISMATCH: Native schema policy cannot be added, removed or changed.' }
         foreach ($key in $binding.Keys) {
             if (-not $saved.Contains($key) -or $saved[$key] -cne $binding[$key]) { throw 'AGY_SESSION_BINDING_MISMATCH: Native session belongs to another workspace/provider/role/session.' }
         }
@@ -65,9 +71,14 @@ function Initialize-AgyNativeSession {
                 $record = @{} + $binding; $record.id = $id; $record.state = 'CAPTURED'
                 # Atomic persistence happens before the final answer, including
                 # calls later interrupted, timed out or rejected by the engine.
+                # CAPTURED is only an identity checkpoint, never a success or
+                # approval receipt. Failed turns resume this exact context.
                 Write-MailboxState -MailboxPath $SessionFile -StateObj $record
             }
             $state.seenIdentity = $true
+        }
+        if ($SchemaPolicy -and $event['event'] -eq 'init' -and $event['init'] -is [Collections.IDictionary] -and $event['init'].Contains('json_schema')) {
+            if (-not (& $jsonEqual -Left $event['init']['json_schema'] -Right $ExpectedSchema)) { throw 'INVALID_AGY_REVIEW_SCHEMA: Native init echoed a different contract.' }
         }
     }.GetNewClosure()
     $complete = {
@@ -82,7 +93,17 @@ function Initialize-AgyNativeSession {
             if ($event['event'] -eq 'result') { $results += ,$event['result'] }
         }
         if ($results.Count -ne 1 -or $results[0] -isnot [Collections.IDictionary] -or $results[0]['status'] -cne 'SUCCESS') { throw ('AGENT_EXECUTION_FAILED: Antigravity did not return one successful terminal result: ' + ($results | ConvertTo-Json -Depth 20 -Compress)) }
-        if ($SessionId -and -not $state.seenIdentity) { throw 'AGY_SESSION_IDENTITY_MISSING: Cannot establish native reviewer context.' }
+        if (($SessionId -or $SchemaPolicy) -and -not $state.seenIdentity) { throw 'AGY_SESSION_IDENTITY_MISSING: Cannot establish native reviewer context.' }
+        if ($SchemaPolicy) {
+            if ($results[0]['json_schema'] -isnot [Collections.IDictionary] -or -not (& $jsonEqual -Left $results[0]['json_schema'] -Right $ExpectedSchema)) { throw 'INVALID_AGY_REVIEW_SCHEMA: Native result must echo the exact current contract.' }
+            $structured = $results[0]['structured_output']
+            if ($structured -isnot [Collections.IDictionary] -or $structured.Count -eq 0) { throw 'INVALID_AGY_REVIEW_OUTPUT: Native SUCCESS requires a non-empty structured_output object.' }
+            # Version 2 explicitly uses the documented native schema final result.
+            # response may concatenate assistant text and finish rendering. It is
+            # never an approval authority in schema mode, nor a JSON-copy fallback.
+            # Receipts/source/evidence and bounded correction remain caller-owned.
+            return (ConvertTo-Json -InputObject $structured -Depth 100 -Compress)
+        }
         if ($results[0]['response'] -isnot [string] -or [string]::IsNullOrWhiteSpace($results[0]['response'])) { throw 'AGENT_OUTPUT_EMPTY: Antigravity returned no answer.' }
         return $results[0]['response']
     }.GetNewClosure()

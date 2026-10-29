@@ -13,6 +13,7 @@ const materials = require('./review-materials');
 const { validateReceipt, aggregate } = require('./review-packages');
 const { correctionLimit, isOutputFormatError, correctionPrompt } = require('./review-output-recovery');
 const { classifyProviderError } = require('./provider-errors');
+const { reviewOutput } = require('./agy-review-output.js');
 
 const reviewSchema = `Return ONLY one JSON object, no preface or markdown. New issues omit IDs; the engine assigns them.
 {"verdict":"APPROVED|REJECTED|NEEDS_DECISION","summary":"string","scopeComplete":true,"acceptanceComplete":true,"coverage":["actual files/checks"],"issues":[],"verifications":[],"coverageDetails":[{"target":"file/check","status":"CHECKED","checks":"string","limitations":"string"}]}
@@ -341,6 +342,7 @@ class Workflow {
             workspaceRoot: run.workspaceRoot, role, prompt,
             requireSessionContinuation: role === 'review' && run.config.reviewProvider === 'antigravity' && (recovery.requireSessionContinuation || (run.materialReviewProgress?.parts.length || 0) > 0),
             sessionDirectory: path.join(this.store.root, 'sessions') };
+        if (role === 'review' && request.provider === 'antigravity') request.reviewOutputKind = run.phase === 'TARGET_REVIEW' ? 'targeted' : 'review';
         // Ledger checkpoints: before the provider, after output, after validation (accept).
         const meta = { stepId: `round-${run.round}:${run.phase}`, role, phase: run.phase, provider: request.provider,
             promptArtifact: path.basename(artifact('prompt.txt')),
@@ -445,12 +447,14 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
         const multipart = material.parts.length > 1;
         const pending = run.bugs.filter(b=>b.status!==CLOSED);
         const identity = hash(JSON.stringify({id:material.manifest.id,round:run.round,phase:run.phase,
-            session:run.reviewSessionId,provider:run.config.reviewProvider,model:run.config.reviewModel,effort:run.config.reviewReasoningEffort}));
+            session:run.reviewSessionId,provider:run.config.reviewProvider,model:run.config.reviewModel,effort:run.config.reviewReasoningEffort,
+            ...(run.config.reviewProvider==='antigravity'?{schemaPolicy:reviewOutput(targeted?'targeted':'review').policy}:{})}));
         if(run.materialReviewProgress?.identity!==identity)run.materialReviewProgress={identity,packageId:material.manifest.id,parts:[]};
         const progress=run.materialReviewProgress;
         // Capture all review inputs, including approval and test metadata, before any
         // call. Revalidate before correction AND after it, without replaying DEV/tests.
         const binding=()=>hash(JSON.stringify({config:run.config,session:run.reviewSessionId,approval:run.approval,decisions:run.decisions,
+            ...(run.config.reviewProvider==='antigravity'?{schemaPolicy:reviewOutput(targeted?'targeted':'review').policy}:{}),
             criteria:run.acceptanceCriteria,task:run.taskPrompt,gate:run.testGate,material:run.reviewMaterials}));
         const originalBinding=binding();
         const assertCurrent=async()=>{

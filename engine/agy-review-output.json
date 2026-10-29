@@ -1,0 +1,422 @@
+{
+  "version": 2,
+  "review": {
+    "type": "object",
+    "properties": {
+      "verdict": {
+        "type": "string",
+        "enum": [
+          "APPROVED",
+          "REJECTED",
+          "NEEDS_DECISION"
+        ]
+      },
+      "summary": {
+        "type": "string",
+        "minLength": 1
+      },
+      "issues": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "file": {
+              "type": "string"
+            },
+            "lineRange": {
+              "type": "string"
+            },
+            "severity": {
+              "type": "string",
+              "enum": [
+                "LOW",
+                "MEDIUM",
+                "HIGH",
+                "CRITICAL"
+              ]
+            },
+            "problem": {
+              "type": "string"
+            },
+            "evidence": {
+              "type": "string"
+            },
+            "acceptance": {
+              "type": "string"
+            },
+            "fixSuggestion": {
+              "type": "string"
+            },
+            "evidenceRefs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "SOURCE",
+                      "TEST"
+                    ]
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "startLine": {
+                    "type": "integer"
+                  },
+                  "endLine": {
+                    "type": "integer"
+                  },
+                  "explanation": {
+                    "type": "string"
+                  },
+                  "artifact": {
+                    "type": "string"
+                  },
+                  "quote": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "verifications": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "result": {
+              "type": "string",
+              "enum": [
+                "RESOLVED",
+                "UNRESOLVED",
+                "DISPUTED"
+              ]
+            },
+            "evidence": {
+              "type": "string"
+            },
+            "evidenceRefs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "SOURCE",
+                      "TEST"
+                    ]
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "startLine": {
+                    "type": "integer"
+                  },
+                  "endLine": {
+                    "type": "integer"
+                  },
+                  "explanation": {
+                    "type": "string"
+                  },
+                  "artifact": {
+                    "type": "string"
+                  },
+                  "quote": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "scopeComplete": {
+        "type": "boolean"
+      },
+      "acceptanceComplete": {
+        "type": "boolean"
+      },
+      "coverage": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "materialPart": {
+        "type": "object",
+        "properties": {
+          "packageId": {
+            "type": "string"
+          },
+          "partId": {
+            "type": "string"
+          },
+          "coverage": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "packageId",
+          "partId",
+          "coverage"
+        ],
+        "additionalProperties": true
+      },
+      "supplementalPaths": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "reason"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "acceptanceChecks": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "result": {
+              "type": "string",
+              "enum": [
+                "PASS",
+                "FAIL",
+                "BLOCKED"
+              ]
+            },
+            "evidence": {
+              "type": "string"
+            },
+            "evidenceRefs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "SOURCE",
+                      "TEST"
+                    ]
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "startLine": {
+                    "type": "integer"
+                  },
+                  "endLine": {
+                    "type": "integer"
+                  },
+                  "explanation": {
+                    "type": "string"
+                  },
+                  "artifact": {
+                    "type": "string"
+                  },
+                  "quote": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "coverageDetails": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "target": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "CHECKED",
+                "UNCHECKED",
+                "DISPUTED"
+              ]
+            },
+            "checks": {
+              "type": "string"
+            },
+            "limitations": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "highestSeverity": {
+        "type": "string",
+        "enum": [
+          "NONE",
+          "LOW",
+          "MEDIUM",
+          "HIGH",
+          "CRITICAL"
+        ]
+      },
+      "nextPromptForDev": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "verdict",
+      "summary",
+      "issues"
+    ],
+    "additionalProperties": true
+  },
+  "targeted": {
+    "type": "object",
+    "properties": {
+      "summary": {
+        "type": "string",
+        "minLength": 1
+      },
+      "verifications": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "result": {
+              "type": "string",
+              "enum": [
+                "RESOLVED",
+                "UNRESOLVED",
+                "DISPUTED"
+              ]
+            },
+            "evidence": {
+              "type": "string"
+            },
+            "evidenceRefs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "SOURCE",
+                      "TEST"
+                    ]
+                  },
+                  "file": {
+                    "type": "string"
+                  },
+                  "startLine": {
+                    "type": "integer"
+                  },
+                  "endLine": {
+                    "type": "integer"
+                  },
+                  "explanation": {
+                    "type": "string"
+                  },
+                  "artifact": {
+                    "type": "string"
+                  },
+                  "quote": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "materialPart": {
+        "type": "object",
+        "properties": {
+          "packageId": {
+            "type": "string"
+          },
+          "partId": {
+            "type": "string"
+          },
+          "coverage": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "packageId",
+          "partId",
+          "coverage"
+        ],
+        "additionalProperties": true
+      },
+      "supplementalPaths": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "reason"
+          ],
+          "additionalProperties": true
+        }
+      },
+      "scopeComplete": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "summary",
+      "verifications"
+    ],
+    "additionalProperties": true
+  }
+}

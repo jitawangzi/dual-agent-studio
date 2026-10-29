@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
+const { reviewOutput } = require('./agy-review-output.js');
 
 const DEFAULT_TIMEOUT_MS = 1800000;
 const MAX_TIMEOUT_MS = 86400000;
@@ -68,8 +69,15 @@ async function invokeAgent(request, options = {}) {
     if (options.signal?.aborted) throw new Error('RUN_CANCELLED');
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-agent-'));
     const input = path.join(directory, 'input.json'), output = path.join(directory, 'output.txt');
+    const schemaFile = path.join(directory, 'review-schema.json');
     try {
-        fs.writeFileSync(input, JSON.stringify({ ...request, timeoutMs, deadlineUnixMs }));
+        const transport = { ...request, timeoutMs, deadlineUnixMs };
+        if (request.provider?.toLowerCase() === 'antigravity' && request.role === 'review') {
+            const contract = reviewOutput(request.reviewOutputKind);
+            fs.writeFileSync(schemaFile, JSON.stringify(contract.schema), { encoding: 'utf8', flag: 'wx' });
+            transport.responseSchemaPath = schemaFile;
+        }
+        fs.writeFileSync(input, JSON.stringify(transport));
         const remainingMs = deadlineUnixMs - Date.now();
         if (remainingMs < 1) throw new Error('EXECUTION_TIMEOUT');
         const result = await execute('pwsh', ['-NoProfile', '-File', path.join(__dirname, 'agent-bridge.ps1'),
@@ -81,7 +89,7 @@ async function invokeAgent(request, options = {}) {
         return text;
     } finally {
         // Only remove the exact files created by this invocation.
-        for (const file of [input, output]) { if (fs.existsSync(file)) fs.unlinkSync(file); }
+        for (const file of [input, output, schemaFile]) { if (fs.existsSync(file)) fs.unlinkSync(file); }
         fs.rmdirSync(directory);
     }
 }

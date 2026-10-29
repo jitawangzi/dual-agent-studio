@@ -8,7 +8,8 @@ function Invoke-AgentText {
         [string]$SessionDirectory = (Join-Path $PSScriptRoot '../.studio/sessions'),
         [ValidateRange(1, 86400000)][int]$TimeoutMilliseconds = 1800000,
         [ValidateRange(0, [long]::MaxValue)][long]$DeadlineUnixMs = 0,
-        [bool]$RequireSessionContinuation = $false
+        [bool]$RequireSessionContinuation = $false,
+        [string]$ResponseSchemaPath, [string]$ReviewOutputKind = 'review'
     )
     $localDeadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $TimeoutMilliseconds
     if ($DeadlineUnixMs -eq 0 -or $localDeadline -lt $DeadlineUnixMs) { $DeadlineUnixMs = $localDeadline }
@@ -106,7 +107,21 @@ function Invoke-AgentText {
     if (Test-Path -LiteralPath $sessionFile) { $nativeSession = Get-Content -LiteralPath $sessionFile -Raw | ConvertFrom-Json }
     $arguments = @(); $envMap = @{}; $stdin = $Prompt
     $promptFile = $null; $lastMessageFile = $null; $streamArguments = @{}
+    $ownedSchemaDirectory = $null; $agyReviewOutput = $null
     try {
+        if ($providerName -eq 'antigravity' -and $Role -eq 'review') {
+            . (Join-Path $PSScriptRoot 'agy-review-output.ps1')
+            $agyReviewOutput = Get-AgyReviewOutput -Kind $ReviewOutputKind
+            if (-not $PSBoundParameters.ContainsKey('ResponseSchemaPath')) {
+                # Direct PowerShell callers own their file; JS bridge callers own
+                # theirs until the bridge AND native child have actually exited.
+                $ownedSchemaDirectory = Join-Path ([IO.Path]::GetTempPath()) ('studio-agy-schema-' + [guid]::NewGuid().ToString('N'))
+                [void][IO.Directory]::CreateDirectory($ownedSchemaDirectory)
+                $ResponseSchemaPath = Join-Path $ownedSchemaDirectory 'review-schema.json'
+                [IO.File]::WriteAllText($ResponseSchemaPath, ($agyReviewOutput.Schema | ConvertTo-Json -Depth 30 -Compress), [Text.UTF8Encoding]::new($false))
+            }
+            Confirm-AgyReviewSchemaFile -Path $ResponseSchemaPath -Expected $agyReviewOutput.Schema
+        } elseif ($ResponseSchemaPath) { throw 'INVALID_AGY_REVIEW_SCHEMA: Schema transport requires an AGY review role.' }
         switch ($providerName) {
             'claude' {
                 $arguments = @('--print', '--dangerously-skip-permissions')
@@ -199,7 +214,10 @@ function Invoke-AgentText {
         }
         if ($providerName -eq 'antigravity') {
             . (Join-Path $PSScriptRoot 'agy-session.ps1')
-            $agySession = Initialize-AgyNativeSession -CliArguments $arguments -Prompt $Prompt -WorkspaceRoot $WorkspaceRoot -Role $Role -SessionId $SessionId -SessionFile $sessionFile -RequireSessionContinuation $RequireSessionContinuation
+            $schemaPolicy = ''
+            $expectedSchema = $null
+            if ($agyReviewOutput) { $arguments += @('--json-schema', $ResponseSchemaPath); $schemaPolicy = $agyReviewOutput.Policy; $expectedSchema = $agyReviewOutput.Schema }
+            $agySession = Initialize-AgyNativeSession -CliArguments $arguments -Prompt $Prompt -WorkspaceRoot $WorkspaceRoot -Role $Role -SessionId $SessionId -SessionFile $sessionFile -RequireSessionContinuation $RequireSessionContinuation -SchemaPolicy $schemaPolicy -ExpectedSchema $expectedSchema
             $arguments = $agySession.Arguments
             $stdin = $agySession.Stdin
             $streamArguments.OnStdoutLine = $agySession.OnStdoutLine
@@ -225,9 +243,19 @@ function Invoke-AgentText {
         }
         if ($providerName -eq 'claude' -and $SessionId) { Write-MailboxState -MailboxPath $sessionFile -StateObj @{ id = $SessionId } }
         if ($providerName -eq 'antigravity') { $answer = & $agySession.Complete $result.Stdout }
+        # Do not turn a wrong receipt into an execution failure: the caller's
+        # authoritative validators retain their existing bounded correction path.
+        # Reject empty/non-object/duplicated JSON here; never recover from ERROR.
+        if ($agyReviewOutput -and -not (Test-Json -Json $answer -Schema '{"type":"object","minProperties":1}' -ErrorAction SilentlyContinue)) { throw ('INVALID_AGY_REVIEW_OUTPUT: Native SUCCESS response is not one non-empty JSON object. Public response: ' + $answer) }
         if ([string]::IsNullOrWhiteSpace($answer)) { throw "AGENT_OUTPUT_EMPTY: $Provider returned no answer." }
         return $answer
     } finally {
+        if ($ownedSchemaDirectory) {
+            $resolvedSchemaDirectory = [IO.Path]::GetFullPath($ownedSchemaDirectory)
+            if ([IO.Path]::GetDirectoryName($resolvedSchemaDirectory) -cne [IO.Path]::GetTempPath().TrimEnd('\','/') -or [IO.Path]::GetFileName($resolvedSchemaDirectory) -notmatch '^studio-agy-schema-[0-9a-f]{32}$') { throw 'UNSAFE_AGY_SCHEMA_CLEANUP' }
+            if (Test-Path -LiteralPath $ResponseSchemaPath) { Remove-Item -LiteralPath $ResponseSchemaPath -Force }
+            [IO.Directory]::Delete($resolvedSchemaDirectory)
+        }
         foreach ($temporary in @($promptFile, $lastMessageFile)) {
             if ($temporary -and (Test-Path -LiteralPath $temporary)) { Remove-Item -LiteralPath $temporary -Force }
         }
