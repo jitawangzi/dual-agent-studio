@@ -1,9 +1,16 @@
 'use strict';
 const { hash } = require('./run-store');
+const DEFAULT_MAX_PARTS = 32;
+const MAX_PARTS = 128;
 
 // Finite multipart transport. A chunk never truncates a line, and consecutive
 // strings encode consecutive original lines, including blank and final lines.
 function packageSources(manifest, sources, base, end, config) {
+    const maxParts = config.maxParts ?? DEFAULT_MAX_PARTS;
+    if(!Number.isInteger(maxParts)||maxParts<1||maxParts>MAX_PARTS)throw new Error('INVALID_MATERIAL_LIMIT');
+    // Keep the historical two-digit envelope for default packages. Explicit
+    // larger ceilings reserve all three digits, including both receipt copies.
+    const sizingCount = Math.max(DEFAULT_MAX_PARTS,maxParts);
     const chunks = [], metadata = [];
     const index = new Map(manifest.files.map(f=>[f.path,f]));
     const records = [...(manifest.contextFrontier||[]),...(manifest.externalReferences||[])];
@@ -30,7 +37,7 @@ function packageSources(manifest, sources, base, end, config) {
     // maximum or full-workspace inventory consumes every source chunk's space.
     function ceiling(sample) {
         const placeholder={...sample,id:'0'.repeat(64)};
-        return Math.min(config.maxFileChars,config.maxPromptChars-prompt([placeholder],31,32).length+JSON.stringify(placeholder).length)-128;
+        return Math.min(config.maxFileChars,config.maxPromptChars-prompt([placeholder],sizingCount-1,sizingCount).length+JSON.stringify(placeholder).length)-128;
     }
     if(base.length+end.length>48000)manifest.gaps.push({path:'.',reason:'WHOLE_PROMPT_BUDGET',detail:'Fixed instructions/evidence exceed the 48000-character envelope; required instructions are never truncated.'});
     if(!manifest.gaps.some(g=>g.reason==='WHOLE_PROMPT_BUDGET'))for(const source of sources) {
@@ -61,13 +68,13 @@ function packageSources(manifest, sources, base, end, config) {
     for(const chunk of [...chunks,...metadata]) {
         const next=[...group,chunk];
         const files=new Set(next.filter(c=>c.kind==='SOURCE_FILE_DATA').map(c=>c.path));
-        if(group.length && (files.size>config.maxFiles || prompt(next,31,32).length>config.maxPromptChars)){groups.push(group);group=[];}
-        if(prompt([chunk],31,32).length>config.maxPromptChars){manifest.gaps.push({path:chunk.path||'.',reason:'WHOLE_PROMPT_BUDGET'});break;}
+        if(group.length && (files.size>config.maxFiles || prompt(next,sizingCount-1,sizingCount).length>config.maxPromptChars)){groups.push(group);group=[];}
+        if(prompt([chunk],sizingCount-1,sizingCount).length>config.maxPromptChars){manifest.gaps.push({path:chunk.path||'.',reason:'WHOLE_PROMPT_BUDGET'});break;}
         group.push(chunk);
     }
     if(group.length)groups.push(group);
-    if(groups.length>32)manifest.gaps.push({path:'.',reason:'PART_COUNT_LIMIT',requiredParts:groups.length,limit:32});
-    const transported=new Set(groups.slice(0,32).flatMap(g=>g.map(c=>c.id)));
+    if(groups.length>maxParts)manifest.gaps.push({path:'.',reason:'PART_COUNT_LIMIT',requiredParts:groups.length,limit:maxParts});
+    const transported=new Set(groups.slice(0,maxParts).flatMap(g=>g.map(c=>c.id)));
     for(const file of manifest.files) {
         const supplied=chunks.filter(c=>c.path===file.path&&transported.has(c.id));
         file.ranges=supplied.map(c=>({startLine:c.startLine,endLine:c.endLine,chunkId:c.id}));
@@ -79,7 +86,7 @@ function packageSources(manifest, sources, base, end, config) {
     if(!chunks.length&&!manifest.gaps.length)manifest.gaps.push({path:'.',reason:'NO_ACTUAL_SOURCE_SUPPLIED'});
     manifest.complete=manifest.gaps.length===0;
     delete manifest.id;manifest.id=hash(JSON.stringify(manifest));
-    const parts=groups.slice(0,32).map((g,i)=>({id:`part-${i+1}`,coverage:g.map(c=>c.id),prompt:prompt(g,i,groups.length)}));
+    const parts=groups.slice(0,maxParts).map((g,i)=>({id:`part-${i+1}`,coverage:g.map(c=>c.id),prompt:prompt(g,i,Math.min(groups.length,maxParts))}));
     manifest.parts=parts.map(({prompt,...part})=>({...part,promptChars:prompt.length,promptDigest:hash(prompt)}));
     manifest.promptChars=Math.max(0,...parts.map(p=>p.prompt.length));
     return parts;
@@ -135,4 +142,4 @@ function aggregate(reports, manifest, parts, pending = [], targeted = false) {
         coverage:reports.flatMap(r=>r.coverage),coverageDetails:[...details.values()],issues:findings,
         verifications:checks.filter(v=>!findings.some(f=>f.id===v.id)),...(acceptanceChecks.length?{acceptanceChecks}:{})};
 }
-module.exports={packageSources,validateReceipt,aggregate};
+module.exports={DEFAULT_MAX_PARTS,MAX_PARTS,packageSources,validateReceipt,aggregate};

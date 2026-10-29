@@ -316,6 +316,93 @@ test('multipart transport respects existing provider call budgets and finite pac
     assert(material.parts.length<=32);assert(material.parts.every(p=>p.prompt.length<=150000));
 });
 
+test('maxParts is a strict finite option with the existing default guard',()=>{
+    assert.equal(M.options().maxParts,32);
+    for(const maxParts of [1,32,83,128])assert.equal(M.options({maxParts}).maxParts,maxParts);
+    for(const maxParts of [0,-1,1.5,'128',129,null,true,Infinity,NaN])assert.throws(()=>M.options({maxParts}),/INVALID_MATERIAL_LIMIT/);
+});
+
+test('explicit 128 transports over 83 small parts byte-exactly and validates late receipts without partial approval',async t=>{
+    const {validateReceipt,aggregate}=require('../engine/review-packages');
+    const f=createFixture(t);
+    for(let i=0;i<83;i++)write(f,`source-${i}.js`,'// exact Unicode \u4e2d\r\nconst value=1;\n\r\n');
+    const config={maxFiles:1,maxPromptChars:60000,maxFileChars:20000};
+    const blocked=await prepare(f,config);
+    assert.equal(blocked.manifest.complete,false);
+    assert.deepEqual(blocked.manifest.gaps.find(g=>g.reason==='PART_COUNT_LIMIT'),{path:'.',reason:'PART_COUNT_LIMIT',requiredParts:84,limit:32});
+    const material=await prepare(f,{...config,maxParts:128});
+    assert(material.manifest.complete,JSON.stringify(material.manifest.gaps));assert.equal(material.parts.length,84);
+    assert.equal(material.manifest.limits.maxParts,128);
+    assert(material.parts.every(p=>p.prompt.length<=60000));
+    const chunks=material.parts.flatMap(p=>rows(p.prompt));
+    for(const file of material.manifest.files){
+        const supplied=chunks.filter(c=>c.path===file.path);let next=1;
+        for(const c of supplied){assert.equal(c.startLine,next);next=c.endLine+1;assert(JSON.stringify(c).length<=20000);}
+        const bytes=Buffer.from(supplied.flatMap(c=>c.lines.map((l,i)=>l+c.lineEndings[i])).join(''));
+        assert.deepEqual(bytes,fs.readFileSync(path.join(f.workspace,file.path)));assert.equal(hash(bytes),file.sha256);
+    }
+    const reports=material.parts.map(p=>JSON.parse(answer({prompt:p.prompt})));
+    for(let i=32;i<material.parts.length;i++){
+        const part=material.parts[i],report=reports[i];validateReceipt(report,material.manifest,part);
+        for(const bad of [undefined,{...report.materialPart,coverage:[]},{...report.materialPart,coverage:[...part.coverage,...part.coverage]},
+            {...report.materialPart,coverage:['0'.repeat(64)]},{...report.materialPart,packageId:'0'.repeat(64)},
+            {...report.materialPart,partId:'part-1'}])assert.throws(()=>validateReceipt({materialPart:bad},material.manifest,part),/COVERAGE_MISSING/);
+    }
+    assert.equal(aggregate(reports,material.manifest,material.parts).verdict,'APPROVED');
+    assert.throws(()=>aggregate(reports.slice(0,32),material.manifest,material.parts),/INCOMPLETE/);
+    assert.throws(()=>aggregate(reports,blocked.manifest,material.parts),/INCOMPLETE/);
+    reports[82].verdict='REJECTED';assert.equal(aggregate(reports,material.manifest,material.parts).verdict,'REJECTED');
+    assert.deepEqual(await prepare(f,{...config,maxParts:128}),material);
+    for(const extra of [{evidence:'changed evidence'},{basePrompt:'changed instructions'},{snapshot:'changed snapshot'}])
+        assert.notEqual((await prepare(f,{...config,maxParts:128},extra)).manifest.id,material.manifest.id);
+    assert.notEqual(blocked.manifest.binding.configIdentity,material.manifest.binding.configIdentity);
+});
+
+test('31-part default packaging remains unchanged when maxParts is explicitly 32',async t=>{
+    const f=createFixture(t);for(let i=0;i<30;i++)write(f,`source-${i}.js`,'const value=1;');
+    const implicit=await prepare(f,{maxFiles:1});assert(implicit.manifest.complete);assert.equal(implicit.parts.length,31);
+    assert.deepEqual(await prepare(f,{maxFiles:1,maxParts:32}),implicit);
+});
+
+test('three-digit part IDs fit the whole prompt and the hard 128-part ceiling fails closed',async t=>{
+    const f=createFixture(t);for(let i=0;i<128;i++)write(f,`source-${i}.js`,'// Unicode \u4e2d\n'.repeat(15));
+    const config={maxFiles:1,maxParts:128,maxPromptChars:6000,maxFileChars:1000};
+    const blocked=await prepare(f,config);
+    assert.equal(blocked.manifest.complete,false);assert.equal(blocked.parts.length,128);
+    assert.deepEqual(blocked.manifest.gaps.find(g=>g.reason==='PART_COUNT_LIMIT'),{path:'.',reason:'PART_COUNT_LIMIT',requiredParts:129,limit:128});
+    fs.unlinkSync(path.join(f.workspace,'source-127.js'));
+    const material=await prepare(f,config);assert(material.manifest.complete,JSON.stringify(material.manifest.gaps));
+    assert.equal(material.parts.length,128);assert(material.parts.every(p=>p.prompt.length<=6000));
+    assert.equal(receipt({prompt:material.parts[127].prompt}).partId,'part-128');
+    require('../engine/review-packages').validateReceipt(JSON.parse(answer({prompt:material.parts[127].prompt})),material.manifest,material.parts[127]);
+});
+
+test('material decision raises only the part ceiling and preserves the gate and scope',async t=>{
+    const f=createFixture(t);for(let i=0;i<33;i++)write(f,`source-${i}.js`,'const value=1;');
+    let tests=0,calls=0;const e=engine(f,async req=>{
+        calls++;
+        if(receipt(req).partId==='part-33'&&!req.prompt.includes('REVIEW_OUTPUT_CORRECTION'))return answer(req,{materialPart:{...receipt(req),coverage:[]}});
+        return answer(req);
+    },{command:async()=>{tests++;return {code:0,stdout:'PASS',stderr:''};}});
+    const r=create(e,f,{reviewMaterials:{maxFiles:1}});let saved=await finish(e,r);
+    assert.equal(saved.status,'NEEDS_ATTENTION');assert.equal(calls,0);assert.equal(tests,1);
+    const gate=saved.testGate,old=saved.reviewMaterials,scope=saved.materialScopePaths;
+    e.decide(r.id,{note:'Complete smaller material transport',reviewMaterials:{maxFiles:1,maxParts:128}});await e.active.promise;
+    saved=f.store.read('runs',r.id);assert.equal(saved.status,'APPROVED',saved.error);assert.equal(tests,1);assert.equal(calls,36);
+    assert.deepEqual(saved.testGate,gate);assert.deepEqual(saved.materialScopePaths,scope);assert.equal(saved.round,1);
+    assert.notEqual(saved.reviewMaterials.id,old.id);assert.equal(saved.materialReviewProgress.parts.length,35);
+    const correction=saved.reviewOutputRecovery.find(p=>p.partId==='part-33');assert.equal(correction.correctionsUsed,1);assert.equal(correction.state,'COMPLETED');
+});
+
+test('changing maxParts on REVIEW resume invalidates every cached receipt and keeps the source gate',async t=>{
+    const {f,r}=await interrupted(t),old=f.store.read('runs',r.id),id=old.reviewMaterials.id;
+    old.config.reviewMaterials.maxParts=128;f.store.save('runs',old);
+    let calls=0,tests=0;const e=engine(f,async req=>{calls++;if(calls===1)assert.equal(receipt(req).partId,'part-1');return answer(req);},
+        {command:async()=>{tests++;throw Error('unchanged gate must be reused');}});
+    e.resume(r.id);await e.active.promise;const saved=f.store.read('runs',r.id);
+    assert.equal(saved.status,'APPROVED',saved.error);assert.equal(tests,0);assert.equal(calls,2);assert.notEqual(saved.reviewMaterials.id,id);
+});
+
 test('JS task roots and explicit broad-barrel tests retain mandatory files while deep module graphs stay bounded',async t=>{
     const f=createFixture(t);
     write(f,'app.js',"require('./critical');");write(f,'critical.js',"require('./deep');");write(f,'deep.js',"require('./tail');");write(f,'tail.js','module.exports=1;');

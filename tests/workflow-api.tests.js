@@ -32,6 +32,10 @@ test('HTTP workflow: discuss, edit and approve a version, enforce approval, audi
     const options = { workspaceRoot: workspace, mode: 'audit', taskPrompt: 'Audit existing source',
         devProvider: 'mock', reviewProvider: 'mock', verifyCommand: 'node --check app.js', maxRounds: 2, cleanRoundsRequired: 2 };
     assert.equal((await request('/api/runs', { ...options, verifyCommand: 'exit 0' })).code, 400);
+    for(const maxParts of [0,-1,1.5,'128',129,null,true]) {
+        const rejected=await request('/api/runs',{...options,reviewMaterials:{maxParts}});
+        assert.equal(rejected.code,400);assert.match(JSON.stringify(rejected.data),/INVALID_MATERIAL_LIMIT/);
+    }
     const discussion = await request('/api/discuss', { workspaceRoot: workspace, vaguePrompt: 'Improve reliability',
         devProvider: 'mock', reviewProvider: 'mock', maxDiscussionRounds: 1 });
     assert.equal(discussion.code, 202);
@@ -62,11 +66,12 @@ test('HTTP workflow: discuss, edit and approve a version, enforce approval, audi
     const artifacts = await request('/api/runs/' + completed.id + '/artifacts');
     assert(artifacts.data.some(name => name.endsWith('.response.txt')));
     assert(artifacts.data.includes('events.jsonl'));
-    const reviewOnly = await request('/api/runs', options); assert.equal(reviewOnly.code, 202);
+    const reviewOnly = await request('/api/runs', {...options,reviewMaterials:{maxParts:128}}); assert.equal(reviewOnly.code, 202);
     const audit = await poll(async () => {
         const { data } = await request('/api/runs/' + reviewOnly.data.runId); return data.status !== 'RUNNING' ? data : null;
     });
     assert.equal(audit.status, 'APPROVED', audit.error);
+    assert.equal(audit.config.reviewMaterials.maxParts,128);
     const auditArtifacts = (await request('/api/runs/' + audit.id + '/artifacts')).data;
     assert(!auditArtifacts.some(name => name.includes('-dev-')), 'Clean initial audit must never invoke developer');
     assert.equal((await request('/api/runs?workspace=' + encodeURIComponent(workspace))).data.length, 2);

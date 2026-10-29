@@ -22,20 +22,21 @@ Example fields in a `POST /api/runs` request:
 {
   "mode": "audit",
   "reviewProvider": "antigravity",
-  "reviewModel": "gemini-3.8-flash-high",
+  "reviewModel": "gemini-4-argon-high",
   "reviewReasoningEffort": "high",
   "reviewMaterials": {
     "paths": ["src/main/java/com/acme/Service.java", "src/test/java/com/acme/ServiceTest.java", "docs/engineering.md"],
     "maxPromptChars": 150000,
     "maxFileChars": 65000,
-    "maxFiles": 80
+    "maxFiles": 80,
+    "maxParts": 32
   }
 }
 ```
 
 Include the usual workspace, task, scope and verifyCommand fields. Keep the requested scope consistent with the selected audit files. Selection is not evidence that the rest of a larger scope was reviewed. Explicit safe SOP/engineering Markdown can be selected; runtime ownership/permission records cannot. The narrow hidden-workspace exception is an exact path `.ai-workspace/context/<name>.md`, where the name contains lowercase letters/digits/hyphens and excludes runtime, registry, session, log, owner, permission, credential and secret names. For example, `.ai-workspace/context/coding-style.md` is allowed. Each explicitly selected file enters source/gate identities and passes the same content, intermediate-link and realpath checks. Studio never enumerates `.ai-workspace` or other hidden context directories. A linked document does not opt into this exception.
 
-Limits are hard maxima and defaults: 150,000 JavaScript characters for each **whole prompt**, 65,000 encoded characters per source chunk, 80 distinct source files per part, 32 parts per package, 1,024 required files and 2,048 chunks. Prompt/chunk/file limits can be lowered; minimum prompt/chunk limit is 1,000 characters. JSON escaping, schemas, exact compact evidence, task instructions, decisions, receipts and the part-local source inventory all count toward each prompt. Fixed instructions plus compact evidence and end schema have an additional 48,000-character ceiling; excess is a blocking gap, never truncated instructions. Full workspace inventory, mandatory-path arrays, test classifications and frontier arrays are not duplicated into every part. Each part carries bounded policy/count/digest references and only its source inventory. All frontier and external-reference records travel once in typed `CONTEXT_FRONTIER_DATA` chunks with their own exact receipt IDs; these metadata records are never disguised as source lines. They may follow source in later parts of the same native conversation. The immutable full manifest retains the complete inventory, test selections, references, provenance and bindings. A single oversized metadata record also fails closed. These are finite transport ceilings, not permission to omit required source.
+Prompt/chunk/file limits remain hard maxima and defaults: 150,000 JavaScript characters for each **whole prompt**, 65,000 encoded characters per source chunk and 80 distinct source files per part. `maxParts` defaults to 32 and accepts only integer JSON numbers from 1 through the hard ceiling of 128; strings, booleans, null, fractions and out-of-range values are rejected. The other ceilings remain 1,024 required files and 2,048 chunks. Prompt/chunk/file limits can be lowered; minimum prompt/chunk limit is 1,000 characters. JSON escaping, schemas, exact compact evidence, task instructions, decisions, receipts and the part-local source inventory all count toward each prompt. Fixed instructions plus compact evidence and end schema have an additional 48,000-character ceiling; excess is a blocking gap, never truncated instructions. Full workspace inventory, mandatory-path arrays, test classifications and frontier arrays are not duplicated into every part. Each part carries bounded policy/count/digest references and only its source inventory. All frontier and external-reference records travel once in typed `CONTEXT_FRONTIER_DATA` chunks with their own exact receipt IDs; these metadata records are never disguised as source lines. They may follow source in later parts of the same native conversation. The immutable full manifest retains the complete inventory, test selections, references, provenance and bindings. A single oversized metadata record also fails closed. These are finite transport ceilings, not permission to omit required source.
 
 Compact `SOURCE_FILE_DATA` JSON stores the full raw-byte file SHA256, path, chunk identity, start/end line, and an array of exact line strings. `lines[i]` is original line `startLine + i`, including blank/final lines. `lineEndings[i]` preserves each original terminator (CRLF, LF, CR or empty), allowing byte-exact reconstruction even with mixed endings. Chunks split only between lines and cover every required file contiguously. No method/file suffix is silently dropped. An indivisible line, fixed instruction overhead, hash ceiling or package ceiling that cannot fit remains an explicit blocking gap, with only actually supplied ranges recorded. The exact final 16,000 characters of persisted test output remain the compact evidence; full digest, artifact, character range, truncation flag, command, exit status and source binding are recorded.
 
@@ -58,6 +59,24 @@ Comments, nested quoted data, generic assignments, other calls and unknown JDBC 
 Studio binds material to the safe source identity, existing source snapshot, original DEV baseline, normalized material config, exact gate/evidence and prompt instructions. It rechecks source before/after preparation and review. The gate must pass on the same source/command and its persisted output digest must match. Failures cannot produce APPROVED or close bugs. Resume regenerates/checks the package; only identical artifacts and bindings are reused. Source/evidence changes require retesting. Selection changes require a new package and review, with a still-valid gate reused.
 
 Critical packaging gaps produce `NEEDS_ATTENTION` with `REVIEW_MATERIALS_INCOMPLETE`, persisted `materialGaps`, and the artifact path. They do not loop development or tests. Resolve the named missing paths or unsafe evidence. Ordinary large tasks are automatically partitioned; no source refactoring or semantic commit splitting is required to fit a single prompt. Reaching a finite package ceiling remains a visible blocking gap and cannot certify partial source as complete. To retry material selection/limits on the same paused run, send the existing decision endpoint `POST /api/runs/<id>/decision` a non-empty `note` and validated `reviewMaterials` object. This special retry preserves the round and valid gate; it does not apply a review verdict or close a bug. Changed source/evidence still retests. A changed task file remains mandatory, so selection cannot bypass an oversized task delta. Dynamic executable imports remain gaps. Computed resource paths and external runtime configuration are explicitly NOT_SUPPLIED frontier rather than inferred fixtures or proof.
+
+For the paused Task2 run `34bf7795-aa4e-4140-8919-b056f168c5c2`, the 60,000-character prompts and 20,000-character chunks require 83 parts. The default 32-part failure artifact remains evidence; raising only `maxParts` allows complete transport. After the controller confirms the run and its children are terminal and restarts the backend with the reviewed Studio snapshot, the supported operator request is `POST /api/runs/34bf7795-aa4e-4140-8919-b056f168c5c2/decision` with this body:
+
+```json
+{
+  "note": "Retry complete smaller Gemini4 materials with the bounded 128-part ceiling; preserve the existing source-bound gate.",
+  "reviewMaterials": {
+    "maxPromptChars": 60000,
+    "maxFileChars": 20000,
+    "maxFiles": 80,
+    "maxParts": 128
+  }
+}
+```
+
+This endpoint retains earlier explicit paths and mandatory scope. Send every intended non-default limit: omitted limits use their defaults. Do not patch persisted run state or manufacture receipts. Material configuration, including `maxParts`, participates in the deterministic identity; a configuration change invalidates old part responses and correction bindings, while unchanged source and evidence can reuse the valid gate. Existing saved configurations lacking `maxParts` normalize to 32; rebuilding under the explicit default configuration binding can invalidate historical receipts once. Part IDs through `part-128` use the same exact package/chunk receipts, output extraction, correction and all-part aggregation. A package exceeding the selected ceiling records `PART_COUNT_LIMIT` with required and allowed counts, marks unsupplied ranges, and blocks review before provider calls. A partial, failed or unreceipted review cannot approve the whole task. Raising the part ceiling does not extend provider budgets, deadlines or correction allowances. Gemini4 remains required after timeouts; only explicit quota exhaustion permits the controller's authorized Flash fallback.
+
+Readiness is reproducible with `node scripts/material-part-limit-readiness.cjs`. It writes only a Studio-local RunStore copy and its report, invokes no gate/provider/SOP/native session, and verifies every source byte, chunk hash, protocol receipt, prompt bound and preserved gate/source identity. The persisted paused state and original failure artifact enumerate **42 mandatory paths**, despite the operator brief's count of 44; the probe retains those exact lists and all 167 files and records that discrepancy without inventing additional scope or review coverage. Readiness is not independent review approval.
 
 Artifacts under the configured RunStore root (normally `.studio`):
 
