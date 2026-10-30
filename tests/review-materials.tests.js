@@ -124,7 +124,8 @@ test('JDBC self-review supplies all three actual current task files byte-exactly
     const workspace=path.resolve(__dirname,'..');
     const paths=['docs/review-materials.md','engine/review-materials.js','tests/review-materials.tests.js'];
     const current=await M.manifest(workspace);
-    const input={workspace,current,requiredPaths:paths,config:{paths},snapshot:current.snapshot,
+    // Declare the self-review test scope explicitly while retaining every selected source and dependency.
+    const input={workspace,current,requiredPaths:paths,testScopePaths:paths.filter(file=>file.startsWith('tests/')),config:{paths},snapshot:current.snapshot,
         gate:{artifact:'readiness-only-not-a-test-gate'},evidence:'READINESS ONLY: no test gate or provider was invoked',
         basePrompt:'Inspect current task source',endInstructions:'Readiness only; independent review is pending'};
     const material=await M.prepare(input);
@@ -549,9 +550,64 @@ test('v3 proto metadata attribution and historical gates migrate only on identic
     assert.equal(m.manifest.files.find(f=>f.path===file).status,'SUPPLIED');
 });
 
-test('real Task2 full Workflow preparation is read-only, complete, byte-exact and repeatable in a local RunStore copy', {skip:!process.env.STUDIO_JDBC_READONLY_WORKSPACE},async()=>{
+test('Task2 synthetic readiness-only Workflow packing uses actual read-only source, 21 changes and byte-exact repeatable coverage', {skip:!process.env.STUDIO_JDBC_READONLY_WORKSPACE},async()=>{
     const result=await require('../scripts/framework-material-readiness.cjs').probe();
     assert.equal(result.changedFiles.length,21);assert.equal(result.gaps.length,0);assert(result.parts.length<=32);
     assert(result.files.length>=result.mandatoryPaths.length);assert(result.selfReadiness.complete);
     assert.equal(result.providerInvoked,false);assert.equal(result.testGateInvoked,false);assert.equal(result.sopInvoked,false);
+    assert.equal(result.nativeSessionInvoked,false);assert.equal(result.databaseInvoked,false);
+    assert.equal(result.acceptanceClaimed,false);assert.equal(result.realGateValidated,false);
+    assert.equal(result.liveSourceUnchanged,true);assert.equal(result.protectedMetadataUnchanged,true);
+    assert.match(result.fixture.gate,/Synthetic readiness-only/);
+});
+
+
+test('owned readiness baseline keeps exactly 21 actual source changes across live metadata evolution without historical runs',async t=>{
+    const f=createFixture(t),sourcePaths=Array.from({length:21},(_,i)=>`src/item${i}.js`);
+    for(const file of sourcePaths)write(f,file,"module.exports=require('../lib/value');\r\n");
+    write(f,'lib/value.js','module.exports=42;\n');
+    write(f,'.env','FAKE_TEST_SECRET_MUST_NOT_BE_COPIED');
+    write(f,'unsafe.js','const password='+JSON.stringify('FAKE_TEST_SECRET_12345')+';');
+    const {readinessFixture,verifyBytes}=require('../scripts/framework-material-readiness.cjs');
+    const proofs=[];
+    for(const iteration of [0,1]) {
+        // Model approved lock/artifact/HEAD evolution without modifying live source.
+        write(f,'.ai-workspace/registry.json',JSON.stringify({approvedLock:iteration}));
+        write(f,'.git/HEAD','synthetic-metadata-'+iteration);
+        const root=path.join(f.root,'readiness-'+iteration);fs.mkdirSync(root);
+        const fixture=await readinessFixture({workspace:f.workspace,sourcePaths,root});
+        const {workflow,run,snapshot,project}=fixture;
+        assert(!fs.existsSync(path.join(project,'.git')));assert(!fs.existsSync(path.join(project,'.env')));
+        assert(!fs.existsSync(path.join(project,'unsafe.js')));assert(!fs.existsSync(path.join(project,'.ai-workspace/registry.json')));
+        const material=await workflow.prepareReviewMaterials(run,snapshot,null,()=>workflow.reviewPrompt(run,snapshot));
+        assert.deepEqual(material.manifest.changedFiles,[...sourcePaths].sort());assert.equal(material.manifest.gaps.length,0);
+        assert(material.manifest.files.some(e=>e.path==='lib/value.js'&&e.status==='SUPPLIED'));
+        assert(material.parts.length<=32);assert.deepEqual(verifyBytes(material,project),verifyBytes(material,f.workspace));
+        assert.deepEqual(await workflow.prepareReviewMaterials(run,snapshot,null,()=>workflow.reviewPrompt(run,snapshot)),material);
+        assert.deepEqual(fixture.counters(),{providerCalls:0,gateCalls:0});
+        proofs.push({files:verifyBytes(material,project),changed:material.manifest.changedFiles,mandatory:material.manifest.coverage.mandatoryPaths});
+    }
+    assert.deepEqual(proofs[1],proofs[0]);
+});
+
+test('readiness-only setup preserves strict stale snapshot, source identity and evidence rejection in production Workflow',async t=>{
+    const f=createFixture(t),sourcePaths=Array.from({length:21},(_,i)=>`src/item${i}.js`);
+    for(const file of sourcePaths)write(f,file,'module.exports=42;\n');
+    const root=path.join(f.root,'readiness');fs.mkdirSync(root);
+    const fixture=await require('../scripts/framework-material-readiness.cjs').readinessFixture({workspace:f.workspace,sourcePaths,root});
+    const {workflow,run,snapshot,project,store}=fixture,original=structuredClone(run.testGate);
+    assert(workflow.reusableGate(run,snapshot));
+    run.testGate.snapshot=hash('old approved HEAD before metadata evolution');
+    assert.equal(workflow.reusableGate(run,snapshot),false);
+    await assert.rejects(workflow.prepareReviewMaterials(run,snapshot,null,()=>''),/REVIEW_MATERIAL_GATE_INVALID/);
+    run.testGate=structuredClone(original);run.testGate.materialSourceIdentity=hash('stale material');
+    await assert.rejects(workflow.prepareReviewMaterials(run,snapshot,null,()=>''),/SOURCE_CHANGED_AFTER_TEST/);
+    run.testGate=structuredClone(original);fs.appendFileSync(store.file('runs',run.id,original.artifact),'tampered');
+    assert.equal(workflow.reusableGate(run,snapshot),false);
+    await assert.rejects(workflow.prepareReviewMaterials(run,snapshot,null,()=>''),/REVIEW_MATERIAL_GATE_INVALID/);
+    fs.writeFileSync(store.file('runs',run.id,original.artifact),original.output);run.testGate=structuredClone(original);
+    fs.appendFileSync(path.join(project,sourcePaths[0]),'// changed source\n');
+    const changed=await workflow.snapshot(project);assert.notEqual(changed,snapshot);assert.equal(workflow.reusableGate(run,changed),false);
+    await assert.rejects(workflow.prepareReviewMaterials(run,snapshot,null,()=>''),/SOURCE_CHANGED_AFTER_TEST/);
+    assert.deepEqual(fixture.counters(),{providerCalls:0,gateCalls:0});
 });
