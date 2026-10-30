@@ -8,10 +8,10 @@ const { ensureBudget, startActiveTracking, stopActiveTracking, recoverBudget, re
 const { hash, now, workspaceKey } = require('./run-store');
 const {trackProgress,parseTargetedReview}=require('./review-progress');
 
-const {evidenceRefs,coverageDetails,evidenceInstructions}=require('./review-evidence');
+const {evidenceRefs,coverageDetails,evidenceInstructions,missingSourceEndLines}=require('./review-evidence');
 const materials = require('./review-materials');
 const { validateReceipt, aggregate } = require('./review-packages');
-const { correctionLimit, isOutputFormatError, correctionPrompt } = require('./review-output-recovery');
+const { correctionLimit, isOutputFormatError, correctionPrompt, sourceEvidenceFloor, assertSourceEvidenceFloor } = require('./review-output-recovery');
 const { classifyProviderError } = require('./provider-errors');
 const { reviewOutput } = require('./agy-review-output.js');
 const contexts = require('./review-contexts');
@@ -491,20 +491,42 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
         const reports=[];
         for(const part of material.parts) {
             await assertCurrent();
+            let evidenceFloors=[];
             const accept=text=>{
                 const raw=parseObject(text);
-                if(multipart || raw.materialPart!==undefined)validateReceipt(raw,material.manifest,part);
-                if(raw.supplementalPaths!==undefined) {
-                    if(!Array.isArray(raw.supplementalPaths)||raw.supplementalPaths.length>80)throw new Error('INVALID_MATERIAL_SUPPLEMENT');
-                    if(raw.supplementalPaths.length) {
-                        if(raw.scopeComplete!==false || raw.verdict==='APPROVED')throw new Error('CONTRADICTORY_MATERIAL_SUPPLEMENT');
-                        materials.options({paths:raw.supplementalPaths.map(p=>{requiredText(p.reason,'supplement reason');return p.path;})});
+                const missing=missingSourceEndLines(raw,run.testGate,snapshot);
+                assertSourceEvidenceFloor(raw,evidenceFloors);
+                const floor=missing.length||evidenceFloors.length?sourceEvidenceFloor(raw):null;
+                const validate=()=>{
+                    if(multipart || raw.materialPart!==undefined)validateReceipt(raw,material.manifest,part);
+                    if(raw.supplementalPaths!==undefined) {
+                        if(!Array.isArray(raw.supplementalPaths)||raw.supplementalPaths.length>80)throw new Error('INVALID_MATERIAL_SUPPLEMENT');
+                        if(raw.supplementalPaths.length) {
+                            if(raw.scopeComplete!==false || raw.verdict==='APPROVED')throw new Error('CONTRADICTORY_MATERIAL_SUPPLEMENT');
+                            materials.options({paths:raw.supplementalPaths.map(p=>{requiredText(p.reason,'supplement reason');return p.path;})});
+                        }
                     }
+                    // Evidence has been inspected in every field. For the omission
+                    // case ONLY, validate all remaining report semantics on a throwaway
+                    // projection without evidenceRefs. Never fill a range or accept
+                    // this projection: a new complete strictly valid answer is required.
+                    const candidate=missing.length?JSON.parse(JSON.stringify(raw)):raw;
+                    if(missing.length)for(const field of ['issues','verifications','acceptanceChecks'])for(const item of candidate[field]||[])delete item.evidenceRefs;
+                    const report=targeted?{...parseTargetedReview(candidate,pending,run.testGate,snapshot),materialPart:raw.materialPart,supplementalPaths:raw.supplementalPaths}:candidate;
+                    // Validate against a disposable clone; no partial bug mutation.
+                    if(!targeted)applyReview(JSON.parse(JSON.stringify(run)),report,snapshot);
+                    if(missing.length){
+                        const error=new Error('MISSING_SOURCE_END_LINE: '+missing.join(', '));
+                        error.sourceEvidenceFloor=sourceEvidenceFloor(raw);throw error;
+                    }
+                    return report;
+                };
+                try{return validate();}catch(error){
+                    // Once omission recovery starts, even a later schema-format
+                    // failure cannot discard new public concerns on the next call.
+                    if(floor&&isOutputFormatError(error))error.sourceEvidenceFloor=floor;
+                    throw error;
                 }
-                const report=targeted?{...parseTargetedReview(raw,pending,run.testGate,snapshot),materialPart:raw.materialPart,supplementalPaths:raw.supplementalPaths}:raw;
-                // Validate against a disposable clone; no partial bug mutation.
-                if(!targeted)applyReview(JSON.parse(JSON.stringify(run)),report,snapshot);
-                return report;
             };
             const cached=progress.parts.find(p=>p.id===part.id);
             let report;
@@ -522,6 +544,7 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
                     run.reviewOutputRecovery.push(recovery);this.save(run,'review_output_recovery_created');
                 }
                 if(recovery.binding!==originalBinding)throw new Error('REVIEW_CONFIG_CHANGED: Cannot reset correction binding.');
+                evidenceFloors=recovery.sourceEvidenceFloors||[];
                 if(['EXHAUSTED','CORRECTING','CORRECTION_PENDING'].includes(recovery.state))throw new Error('REVIEW_OUTPUT_CORRECTION_EXHAUSTED: Previous correction failed or was interrupted; allowance is not reset by resume.');
                 let prompt=part.prompt,continuation=recovery.correctionsUsed>0;
                 if(continuation && recovery.failures.length){
@@ -549,6 +572,10 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
                         const attempt=run.callLedger?.attempts.at(-1);
                         const eligible=run.config.reviewProvider==='antigravity'&&attempt?.status==='INVALID_RESPONSE'&&isOutputFormatError(error);
                         if(!eligible)throw error;
+                        if(error.sourceEvidenceFloor){
+                            evidenceFloors.push(error.sourceEvidenceFloor);
+                            recovery.sourceEvidenceFloors=evidenceFloors;
+                        }
                         if(epoch)epoch.pending=null;
                         recovery.failures.push({attemptId:attempt.id,error:error.message,responseArtifact:attempt.responseArtifact,promptArtifact:attempt.promptArtifact,at:now()});
                         recovery.state=recovery.correctionsUsed<limit?'CORRECTION_PENDING':'EXHAUSTED';

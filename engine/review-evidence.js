@@ -25,6 +25,29 @@ function evidenceRefs(refs, gate, snapshot) {
             provenance:'STUDIO_EXECUTION', snapshot, exitCode:gate.exitCode};
     });
 }
+function missingSourceEndLines(report, gate, snapshot) {
+    // Inspect ALL public evidence before any format recovery. A missing field in
+    // an early reference must never hide a forged TEST or another invalid range.
+    const missing = [];
+    for (const field of ['issues', 'verifications', 'acceptanceChecks']) {
+        if (report[field] === undefined) continue;
+        if (!Array.isArray(report[field])) throw new Error('INVALID_REVIEW_EVIDENCE');
+        for (const [i, item] of report[field].entries()) {
+            if (!item || typeof item !== 'object') throw new Error('INVALID_REVIEW_EVIDENCE');
+            const refs = item.evidenceRefs;
+            if (refs === undefined) continue;
+            if (!Array.isArray(refs) || refs.length > 30) throw new Error('INVALID_REVIEW_EVIDENCE');
+            for (const [j, ref] of refs.entries()) {
+                if (ref?.kind === 'SOURCE' && !Object.hasOwn(ref, 'endLine')) {
+                    if (!Number.isInteger(ref.startLine) || ref.startLine < 1) throw new Error('INVALID_EVIDENCE_LINES');
+                    relativeFile(ref.file); required(ref.explanation);
+                    missing.push(`${field}[${i}].evidenceRefs[${j}].endLine`);
+                } else evidenceRefs([ref], gate, snapshot);
+            }
+        }
+    }
+    return missing;
+}
 function coverageDetails(value, scopeComplete) {
     if (value === undefined) return [];
     if (!Array.isArray(value) || value.length > 200) throw new Error('INVALID_COVERAGE_DETAILS');
@@ -39,4 +62,4 @@ function coverageDetails(value, scopeComplete) {
     });
 }
 const evidenceInstructions = `Include evidenceRefs for each finding/verification/acceptance check when evidence is available: SOURCE {kind:"SOURCE",file:"relative/path",startLine:1,endLine:2,explanation:"reason"} is a source claim, not executed proof. TEST {kind:"TEST",artifact:"exact latest test artifact",quote:"exact non-empty substring of recorded output",explanation:"why this output supports this specific check"} requires Studio-recorded execution on this snapshot. Never invent TEST references; a command passing alone does not prove a criterion. Include coverageDetails [{target:"file/module or requested check",status:"CHECKED|UNCHECKED|DISPUTED",checks:"actual checks or missing checks",limitations:"limitations, or none identified"}]. Include known gaps and disputes; scopeComplete must be false when any item is UNCHECKED or DISPUTED. This is self-reported coverage, not a percentage of the entire project.`;
-module.exports = {evidenceRefs, coverageDetails, evidenceInstructions};
+module.exports = {evidenceRefs, coverageDetails, evidenceInstructions, missingSourceEndLines};
