@@ -356,7 +356,9 @@ class Workflow {
         const meta = { stepId: `round-${run.round}:${run.phase}`, role, phase: run.phase, provider: request.provider,
             promptArtifact: path.basename(artifact('prompt.txt')),
             model: request.model, reasoningEffort: request.reasoningEffort, sessionId: request.sessionId };
-        return trackedCall(run, meta, { signal, accept, persist: () => this.save(run, 'call_ledger'),
+        const proofPath=artifact('public-result.json');
+        try {
+        const result=await trackedCall(run, meta, { signal, accept, persist: () => this.save(run, 'call_ledger'),
             invoke: async (attemptId, innerSignal) => {
                 let response;
                 const effectiveSignal = innerSignal || signal;
@@ -365,6 +367,7 @@ class Workflow {
                 const timeoutMs = deadlineUnixMs - at;
                 if (timeoutMs < 1) throw new Error('EXECUTION_TIMEOUT: Original review part deadline exhausted.');
                 try { response = await this.agent(request, { signal: effectiveSignal, timeoutMs, deadlineUnixMs,
+                    attemptId, diagnosticPath:artifact('diagnostic.json'), publicProofPath:proofPath,
                     onOutput: (text, stream) => {
                         fs.appendFileSync(artifact('log.txt'), text);
                         this.emit('log', { time: now(), type: stream, message: text, runId: run.id });
@@ -384,6 +387,12 @@ class Workflow {
                 attempt.promptArtifact=path.basename(artifact('prompt.txt'));
                 return response;
             } });
+        if(fs.existsSync(proofPath))require('./agy-public-proof').outcome(proofPath,'ACCEPTED');
+        return result;
+        } catch(error) {
+            if(fs.existsSync(proofPath))require('./agy-public-proof').outcome(proofPath,'FAILED',/^([A-Z][A-Z0-9_]+)/.exec(error.message)?.[1]);
+            throw error;
+        }
     }
     reviewPrompt(run, snapshot) {
         return `${reviewSchema}

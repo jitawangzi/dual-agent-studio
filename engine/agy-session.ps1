@@ -1,4 +1,17 @@
 # AGY native continuation, isolated from pre-existing adapter transport edits.
+function Get-AgyPublicFailure {
+    param([object]$Failure)
+    # Classify explicit failures only. Return fixed labels, never their prose.
+    $text = if ($Failure -is [string]) { $Failure } else { $Failure | ConvertTo-Json -Depth 20 -Compress }
+    foreach ($entry in @(
+        @('quota|billing|insufficient credits', 'QUOTA_EXHAUSTED'),
+        @('rate.limit|too many requests|\b429\b', 'RATE_LIMIT'),
+        @('authentication|unauthorized|invalid.api.key|credentials', 'AUTH_REQUIRED'),
+        @('permission denied|operation not permitted|approval.{0,25}(denied|reject)', 'PERMISSION_DENIED')
+    )) { if ($text -match $entry[0]) { return ('AGENT_EXECUTION_FAILED: ' + $entry[1]) } }
+    if ($text -match 'unknown flag: --json-schema') { return 'AGENT_EXECUTION_FAILED: unknown flag: --json-schema' }
+    return 'AGENT_EXECUTION_FAILED: Antigravity public failure; payload withheld.'
+}
 function Initialize-AgyNativeSession {
     param(
         [object[]]$CliArguments, [string]$Prompt, [string]$WorkspaceRoot,
@@ -28,7 +41,12 @@ function Initialize-AgyNativeSession {
     if ($SchemaPolicy -and (-not $ExpectedSchema -or $ExpectedSchema.Count -eq 0)) { throw 'INVALID_AGY_REVIEW_SCHEMA: Schema policy requires the expected contract.' }
     if ($ExpectedSchema -and -not $SchemaPolicy) { throw 'INVALID_AGY_REVIEW_SCHEMA: Expected schema requires a policy binding.' }
     $jsonEqual = if ($SchemaPolicy) { ${function:Test-AgyJsonEqual} } else { $null }
-    $state = @{ id = $null; seenIdentity = $false; linesSeen = 0 }
+    $publicFailure = ${function:Get-AgyPublicFailure}
+    $state = @{ id = $null; seenIdentity = $false; linesSeen = 0; initObserved = $false; terminalCount = 0 }
+    $proofVariable = Get-Variable StudioAgyPublicProof -Scope Script -ErrorAction SilentlyContinue
+    $proof = if ($proofVariable) { $proofVariable.Value } else { $null }
+    $diagnosticVariable = Get-Variable StudioCliDiagnostic -Scope Script -ErrorAction SilentlyContinue
+    $publicDiagnostic = if ($diagnosticVariable) { $diagnosticVariable.Value } else { $null }
     if ($RequireSessionContinuation -and -not $SessionId) { throw 'AGY_SESSION_REQUIRED: Multipart continuation requires a logical session.' }
     if ($SessionId -and (Test-Path -LiteralPath $SessionFile)) {
         try { $saved = Get-Content -LiteralPath $SessionFile -Raw | ConvertFrom-Json -AsHashtable } catch { throw 'AGY_SESSION_INVALID: Unreadable native session record.' }
@@ -47,7 +65,24 @@ function Initialize-AgyNativeSession {
         $state.linesSeen++
         try { $event = $line | ConvertFrom-Json -AsHashtable } catch { throw 'INVALID_AGY_STREAM: Expected JSON events.' }
         if ($event -isnot [Collections.IDictionary] -or $event['event'] -isnot [string]) { throw 'INVALID_AGY_STREAM: Expected an event object.' }
-        if ($event['event'] -eq 'error') { throw ('AGENT_EXECUTION_FAILED: Antigravity error event: ' + (@{code=$event['code'];message=$event['message'];error=$event['error']} | ConvertTo-Json -Depth 20 -Compress)) }
+        # Retain allowlisted PUBLIC evidence at receipt, before any validator can
+        # reject identity/schema/status. Never retain response, error prose or tools.
+        if ($proof -and $event['event'] -in @('init','result')) {
+            if ($event['event'] -eq 'init') {
+                $proof.value.initCount++
+                if ($proof.value.initCount -eq 1) { $proof.value.init=@{conversation_id=$event['conversation_id'];json_schema=$(if ($event['init'] -is [Collections.IDictionary]) { $event['init']['json_schema'] } else { $null })} }
+            } else {
+                $proof.value.terminalCount++
+                $t=$event['result']
+                if ($proof.value.terminalCount -eq 1 -and $t -is [Collections.IDictionary]) {
+                    $proof.value.result=@{conversation_id=$t['conversation_id'];status=$t['status'];json_schema=$t['json_schema'];structured_output=$t['structured_output']}
+                    $proof.value.resultEventConversationId=$event['conversation_id']
+                    $proof.value.terminalReceivedAt=[DateTimeOffset]::UtcNow.ToString('o')
+                }
+            }
+            Save-AgyPublicProof $proof
+        }
+        if ($event['event'] -eq 'error') { throw (& $publicFailure $event) }
         # These identity fields are observed in actual init/step_update/result
         # protocol events. Ignore arbitrary tool payload strings and source data.
         $ids = @()
@@ -76,9 +111,34 @@ function Initialize-AgyNativeSession {
                 Write-MailboxState -MailboxPath $SessionFile -StateObj $record
             }
             $state.seenIdentity = $true
+            if ($proof -and -not $proof.value.nativeUUID) {
+                $proof.value.nativeUUID=$id
+                $proof.value.identity=@{event=$event['event'];conversation_id=$id}
+                Save-AgyPublicProof $proof
+            }
         }
         if ($SchemaPolicy -and $event['event'] -eq 'init' -and $event['init'] -is [Collections.IDictionary] -and $event['init'].Contains('json_schema')) {
             if (-not (& $jsonEqual -Left $event['init']['json_schema'] -Right $ExpectedSchema)) { throw 'INVALID_AGY_REVIEW_SCHEMA: Native init echoed a different contract.' }
+        }
+        if ($event['event'] -eq 'init') {
+            if ($state.initObserved) { throw 'INVALID_AGY_STREAM: Duplicate init.' }
+            $state.initObserved = $true; Send-CliPublicDiagnostic 'INIT' 'UNKNOWN' $true
+        }
+        if ($event['event'] -eq 'result') {
+            if ($publicDiagnostic) { $publicDiagnostic.terminalReceived = $true }
+            # Receipt/schema/session validation still runs in Complete AFTER zero
+            # exit and EOF. A result event is never itself accepted approval.
+            Send-CliPublicDiagnostic 'TERMINAL' 'WAITING_CLI_EXIT' $true
+            # Reject public protocol/schema/identity failures at receipt. A bad
+            # terminal followed by a hang must not masquerade as recoverable idle.
+            $state.terminalCount++
+            $terminal = $event['result']
+            if ($state.terminalCount -ne 1 -or $terminal -isnot [Collections.IDictionary] -or $terminal['status'] -cne 'SUCCESS') { throw (& $publicFailure $(if ($terminal -is [Collections.IDictionary]) { $terminal['error'] } else { $null })) }
+            if (($SessionId -or $SchemaPolicy) -and -not $state.seenIdentity) { throw 'AGY_SESSION_IDENTITY_MISSING: Cannot establish native reviewer context.' }
+            if ($SchemaPolicy) {
+                if ($terminal['json_schema'] -isnot [Collections.IDictionary] -or -not (& $jsonEqual -Left $terminal['json_schema'] -Right $ExpectedSchema)) { throw 'INVALID_AGY_REVIEW_SCHEMA: Native terminal contract mismatch.' }
+                if ($terminal['structured_output'] -isnot [Collections.IDictionary] -or $terminal['structured_output'].Count -eq 0) { throw 'INVALID_AGY_REVIEW_OUTPUT: Native terminal requires a non-empty structured_output object.' }
+            } elseif ($terminal['response'] -isnot [string] -or [string]::IsNullOrWhiteSpace($terminal['response'])) { throw 'AGENT_OUTPUT_EMPTY: Antigravity returned no answer.' }
         }
     }.GetNewClosure()
     $complete = {
@@ -92,7 +152,10 @@ function Initialize-AgyNativeSession {
             if ($event -isnot [Collections.IDictionary]) { throw 'INVALID_AGY_STREAM: Expected event objects.' }
             if ($event['event'] -eq 'result') { $results += ,$event['result'] }
         }
-        if ($results.Count -ne 1 -or $results[0] -isnot [Collections.IDictionary] -or $results[0]['status'] -cne 'SUCCESS') { throw ('AGENT_EXECUTION_FAILED: Antigravity did not return one successful terminal result: ' + ($results | ConvertTo-Json -Depth 20 -Compress)) }
+        if ($results.Count -ne 1 -or $results[0] -isnot [Collections.IDictionary] -or $results[0]['status'] -cne 'SUCCESS') {
+            $explicitFailure = @($results | Where-Object { $_ -is [Collections.IDictionary] -and $_['status'] -ceq 'ERROR' } | ForEach-Object { $_['error'] })
+            throw (& $publicFailure $explicitFailure)
+        }
         if (($SessionId -or $SchemaPolicy) -and -not $state.seenIdentity) { throw 'AGY_SESSION_IDENTITY_MISSING: Cannot establish native reviewer context.' }
         if ($SchemaPolicy) {
             if ($results[0]['json_schema'] -isnot [Collections.IDictionary] -or -not (& $jsonEqual -Left $results[0]['json_schema'] -Right $ExpectedSchema)) { throw 'INVALID_AGY_REVIEW_SCHEMA: Native result must echo the exact current contract.' }

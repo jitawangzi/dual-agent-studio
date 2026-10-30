@@ -1,0 +1,19 @@
+{
+  "label": "Public incident boundary metadata, not a transcript or an accepted review",
+  "runId": "4fe03a08-7972-4ed3-a72b-23a6fdce1d44",
+  "attemptId": "920ec463-8bdb-4a04-ac20-8123d3518b67",
+  "nativeId": "986b43b9-3e2c-45e1-af47-2b4f76ee92a4",
+  "startedAt": "2026-10-30T09:31:19.361Z",
+  "toolSubmittedAt": "2026-10-30T09:34:11Z",
+  "toolReturnedAt": "2026-10-30T09:34:12Z",
+  "acknowledgement": "Task is complete. Summarize what you did and do not call any more tools.",
+  "lastDatabaseWriteAt": "2026-10-30T09:34:13.462219Z",
+  "failedAt": "2026-10-30T10:01:14.940Z",
+  "status": "FAILED",
+  "terminalObservedByWorkbench": "UNKNOWN: old transport discarded buffered stdout on failure",
+  "internalCause": "UNPROVEN",
+  "subagentEvidence": "NONE in inspected public metadata; no inferred subagent wait",
+  "usage": {"inputTokens": null, "outputTokens": null, "source": "UNKNOWN"},
+  "acceptedParts": 0,
+  "laterEpoch": "Separate successful review of all 43 parts; never upgrades this failure"
+}

@@ -144,6 +144,7 @@ function Invoke-AgentText {
                 if ($readOnly) { $arguments += @('--deny-tool', 'write', '--deny-tool', 'shell', '--available-tools', 'view', 'grep', 'glob') }
             }
             'codex' {
+                $streamArguments.OutputProtocol = 'CodexJson'
                 # Persist native identity as soon as it is emitted, even if the call later
                 # times out or is stopped before its final response can be accepted.
                 $codexIdentity = @{ id = $(if ($nativeSession) { [string]$nativeSession.id } else { $null }) }
@@ -229,6 +230,7 @@ function Invoke-AgentText {
             $arguments = $agySession.Arguments
             $stdin = $agySession.Stdin
             $streamArguments.OnStdoutLine = $agySession.OnStdoutLine
+            $streamArguments.SuppressOutput = $true
             # Replace only the deadline, preserving either legacy or stream transport args.
             $remainingMs = $DeadlineUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             if ($remainingMs -lt 1) { throw 'EXECUTION_TIMEOUT: Provider deadline exhausted.' }
@@ -238,7 +240,10 @@ function Invoke-AgentText {
         }
         $result = Invoke-CliWithTimeout -ExecutablePath $command.Source -Arguments $arguments -StdinText $stdin -WorkingDirectory $WorkspaceRoot -EnvironmentVariables $envMap -RoleName "$Role ($Provider)" -TimeoutMilliseconds $TimeoutMilliseconds -DeadlineUnixMs $DeadlineUnixMs @streamArguments
         # Check exit status BEFORE accepting even syntactically valid JSON.
-        if ($result.ExitCode -ne 0) { throw "AGENT_EXECUTION_FAILED: $Provider exited $($result.ExitCode): $($result.Stderr)" }
+        if ($result.ExitCode -ne 0) {
+            if ($providerName -eq 'antigravity') { throw (Get-AgyPublicFailure $result.Stderr) }
+            throw "AGENT_EXECUTION_FAILED: $Provider exited $($result.ExitCode): $($result.Stderr)"
+        }
         $answer = $result.Stdout.Trim()
         if ($providerName -eq 'codex') {
             $answer = [IO.File]::ReadAllText($lastMessageFile).Trim()
@@ -254,7 +259,7 @@ function Invoke-AgentText {
         # Do not turn a wrong receipt into an execution failure: the caller's
         # authoritative validators retain their existing bounded correction path.
         # Reject empty/non-object/duplicated JSON here; never recover from ERROR.
-        if ($agyReviewOutput -and -not (Test-Json -Json $answer -Schema '{"type":"object","minProperties":1}' -ErrorAction SilentlyContinue)) { throw ('INVALID_AGY_REVIEW_OUTPUT: Native SUCCESS response is not one non-empty JSON object. Public response: ' + $answer) }
+        if ($agyReviewOutput -and -not (Test-Json -Json $answer -Schema '{"type":"object","minProperties":1}' -ErrorAction SilentlyContinue)) { throw 'INVALID_AGY_REVIEW_OUTPUT: Native SUCCESS response is not one non-empty JSON object; payload withheld.' }
         if ([string]::IsNullOrWhiteSpace($answer)) { throw "AGENT_OUTPUT_EMPTY: $Provider returned no answer." }
         return $answer
     } finally {

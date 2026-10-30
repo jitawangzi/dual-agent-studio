@@ -53,7 +53,7 @@ namespace DualAgentStudio {
         public void Attach(Process original) {
             if (!AssignProcessToJobObject(job, original.Handle)) throw new Win32Exception();
         }
-        public void StopAndWait() {
+        public void StopAndWait(long deadlineUnixMs) {
             Accounting info;
             if (!QueryInformationJobObject(job, 1, out info, (uint)Marshal.SizeOf<Accounting>(), IntPtr.Zero)) throw new Win32Exception();
             if (info.ActiveProcesses == 0) return;
@@ -62,8 +62,11 @@ namespace DualAgentStudio {
             do {
                 if (!QueryInformationJobObject(job, 1, out info, (uint)Marshal.SizeOf<Accounting>(), IntPtr.Zero)) throw new Win32Exception();
                 if (info.ActiveProcesses == 0) return;
-                Thread.Sleep(5);
-            } while (clock.ElapsedMilliseconds < 5000);
+                long remaining = Math.Min(5000 - clock.ElapsedMilliseconds,
+                    deadlineUnixMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                if (remaining <= 0) break;
+                Thread.Sleep((int)Math.Min(5, remaining));
+            } while (true);
             throw new InvalidOperationException("PROCESS_TREE_CLEANUP_TIMEOUT: Invocation job is still active.");
         }
         public void Dispose() { job.Dispose(); }

@@ -45,6 +45,13 @@ if($promptText -eq 'denied'){
     [Console]::Out.WriteLine('{"type":"item.completed","item":{"type":"command_execution","command":"git fixture-protected-operation","status":"failed","exit_code":1,"aggregated_output":"automatic approval review rejected: policy denied"}}')
     [Console]::Out.WriteLine('{"type":"item.completed","item":{"type":"command_execution","command":"echo later-success","status":"completed","exit_code":0,"aggregated_output":"ok"}}')
 }
+if($promptText -like 'large-json*'){
+    # A structured tool result escapes control characters: 200 KiB of text is
+    # over 1 MiB on the wire, still below the unchanged 4 MiB stream budget.
+    $size=if($promptText -eq 'large-json-overflow'){800000}else{200000}
+    $output=([string][char]1)*$size
+    [Console]::Out.WriteLine((@{type='item.completed';item=@{type='command_execution';command='owned fixture';status='completed';exit_code=0;aggregated_output=$output}}|ConvertTo-Json -Depth 5 -Compress))
+}
 $answer=@{summary='Owned fake CLI only';needsDecision=$false;fixes=@()}|ConvertTo-Json -Compress
 $index=[Array]::IndexOf($a,'--output-last-message')
 [IO.File]::WriteAllText($a[$index+1],$answer)
@@ -63,6 +70,22 @@ if($promptText -eq 'nonzero'){[Console]::Error.WriteLine('fixture crash');exit 7
     return {...f,request,calls,record,config,home,capability,execCalls:()=>calls().filter(c=>c.arguments[0]==='exec'&&!c.arguments.includes('--help'))};
 }
 const call=req=>invokeAgent(req,{timeoutMs:15000});
+test('Codex structured tool result above 1 MiB preserves final response, identity and approval policy',async t=>{
+    const f=fixture(t),answer=await call({...f.request,prompt:'large-json'});
+    assert.equal(JSON.parse(answer).summary,'Owned fake CLI only');
+    const before=fs.readFileSync(f.record(f.request));
+    await call({...f.request,prompt:'large-json',requireSessionContinuation:true});
+    assert.deepEqual(fs.readFileSync(f.record(f.request)),before);
+    assert.equal(f.execCalls().length,2);
+    for(const c of f.execCalls())assertPolicy(c,{dev:true});
+    assert.equal(f.execCalls()[1].resume,JSON.parse(before).id);
+});
+test('Codex structured output still rejects the 4 MiB total overflow and keeps native identity',async t=>{
+    const f=fixture(t);
+    await assert.rejects(call({...f.request,prompt:'large-json-overflow'}),/OUTPUT_LIMIT_EXCEEDED/);
+    assert.equal(f.execCalls().length,1);assertPolicy(f.execCalls()[0],{dev:true});
+    assert.equal(JSON.parse(fs.readFileSync(f.record(f.request))).id,f.execCalls()[0].id);
+});
 function configs(args){
     const result={};
     for(let i=0;i<args.length;i++)if(args[i]==='-c'){

@@ -10,6 +10,7 @@
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'cli-public-diagnostics.ps1')
 
 function Invoke-CliWithTimeout {
     param(
@@ -22,7 +23,9 @@ function Invoke-CliWithTimeout {
         [ValidateRange(1, 86400000)][int]$TimeoutMilliseconds = 1800000,
         [ValidateRange(0, [long]::MaxValue)][long]$DeadlineUnixMs = 0,
         [Parameter(Mandatory=$false)][string]$RoleName = "CLI",
-        [scriptblock]$OnStdoutLine
+        [scriptblock]$OnStdoutLine,
+        [ValidateSet('Text', 'CodexJson')][string]$OutputProtocol = 'Text',
+        [switch]$SuppressOutput
     )
 
     $budgetMs = if ($PSBoundParameters.ContainsKey('TimeoutMilliseconds')) { $TimeoutMilliseconds } else { $TimeoutSeconds * 1000 }
@@ -81,13 +84,20 @@ function Invoke-CliWithTimeout {
     $inputCancellation = [Threading.CancellationTokenSource]::new()
     $inputTask = $null
     $stdoutTask = $null
+    $stdoutReader = $null
+    $stderrReader = $null
     $stderrTask = $null
     $lineTask = $null
     $stdinClosed = $false
     $stdoutBuffer = [Text.StringBuilder]::new()
     $cleanupErrors = [Collections.Generic.List[string]]::new()
     $failure = $null
+    $diagnosticVariable = Get-Variable StudioCliDiagnostic -Scope Script -ErrorAction SilentlyContinue
+    $diagnostic = if ($diagnosticVariable) { $diagnosticVariable.Value } else { $null }
+    $terminalDeadline = [long]::MaxValue
+    $exitObserved = $false
     try {
+        if (-not ('DualAgentStudio.CliPipeReader' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'cli-pipe-reader.cs') }
         if ($IsWindows) {
             if (-not ('DualAgentStudio.CliProcessJob' -as [type])) {
                 Add-Type -Path (Join-Path $PSScriptRoot 'cli-process-job.cs')
@@ -103,9 +113,11 @@ function Invoke-CliWithTimeout {
 
         # Read/write tasks do I/O only. PowerShell callbacks always execute on
         # this calling runspace, interleaved with stdin and deadline checks.
-        if ($OnStdoutLine) { $lineTask = $process.StandardOutput.ReadLineAsync() }
-        else { $stdoutTask = $process.StandardOutput.ReadToEndAsync() }
-        $stderrTask = $process.StandardError.ReadToEndAsync()
+        $stdoutReader = [DualAgentStudio.CliPipeReader]::new($process.StandardOutput, [bool]$OnStdoutLine, $OutputProtocol -eq 'CodexJson', $inputCancellation.Token)
+        $stderrReader = [DualAgentStudio.CliPipeReader]::new($process.StandardError, $false, $false, $inputCancellation.Token)
+        $stdoutTask = $stdoutReader.Completion
+        $stderrTask = $stderrReader.Completion
+        Send-CliPublicDiagnostic 'START'
         $inputDeadline = [Math]::Min($DeadlineUnixMs, [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 30000)
         # Write bytes directly: no StreamWriter buffer/late synchronous flush
         # during Close, and no continuation can write after cleanup returns.
@@ -115,6 +127,10 @@ function Invoke-CliWithTimeout {
         while ($true) {
             $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             if ($now -ge $DeadlineUnixMs) { throw "EXECUTION_TIMEOUT: $RoleName CLI timed out after $budgetMs milliseconds." }
+            if ($diagnostic -and $diagnostic.terminalReceived -and $terminalDeadline -eq [long]::MaxValue) {
+                $terminalDeadline = [Math]::Min($DeadlineUnixMs, $now + $diagnostic.postTerminalExitMs)
+            }
+            if ($now -ge $terminalDeadline) { throw 'CLI_COMPLETION_EXIT_TIMEOUT: Terminal received but process/streams did not finish.' }
             if (-not $stdinClosed) {
                 if ($inputTask.IsCompleted) {
                     try { $null = $inputTask.GetAwaiter().GetResult() }
@@ -125,44 +141,69 @@ function Invoke-CliWithTimeout {
             }
             # A finite batch prevents an always-ready stream starving input or
             # watchdog checks. Callback work must remain short and nonblocking.
-            for ($batch = 0; $batch -lt 64 -and $null -ne $lineTask -and $lineTask.IsCompleted; $batch++) {
+            for ($batch = 0; $batch -lt 64 -and $OnStdoutLine; $batch++) {
                 $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
                 if ($now -ge $DeadlineUnixMs) { throw "EXECUTION_TIMEOUT: $RoleName CLI stdout drain exceeded its deadline." }
                 if (-not $stdinClosed -and -not $inputTask.IsCompleted -and $now -ge $inputDeadline) { throw 'STDIN_TIMEOUT: CLI did not consume the prompt.' }
-                $line = $lineTask.GetAwaiter().GetResult()
-                if ($null -eq $line) { $lineTask = $null; break }
-                [void]$stdoutBuffer.AppendLine($line)
+                $line = $null
+                if (-not $stdoutReader.TryReadLine([ref]$line)) { break }
                 $null = & $OnStdoutLine $line
-                $lineTask = $process.StandardOutput.ReadLineAsync()
+                $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                if ($now -ge $DeadlineUnixMs) { throw "EXECUTION_TIMEOUT: $RoleName CLI stdout callback exceeded its deadline." }
+                if ($diagnostic -and $diagnostic.terminalReceived -and $terminalDeadline -eq [long]::MaxValue) {
+                    $terminalDeadline = [Math]::Min($DeadlineUnixMs, $now + $diagnostic.postTerminalExitMs)
+                }
+                if ($now -ge $terminalDeadline) { throw 'CLI_COMPLETION_EXIT_TIMEOUT: Terminal received but process/streams did not finish.' }
+                if (-not $process.StandardOutput.BaseStream.CanRead) { throw 'STDOUT_READ_FAILED: Output stream was closed.' }
             }
             if ($stdoutTask -and $stdoutTask.IsFaulted) { $stdoutTask.GetAwaiter().GetResult() }
             if ($stderrTask.IsFaulted) { $stderrTask.GetAwaiter().GetResult() }
-            $outputComplete = if ($OnStdoutLine) { $null -eq $lineTask } else { $stdoutTask.IsCompleted }
+            $outputComplete = $stdoutReader.Eof -and -not $stdoutReader.HasLines
+            $newEof = $false
+            $pv=Get-Variable StudioAgyPublicProof -Scope Script -ErrorAction SilentlyContinue
+            foreach ($boundary in @(@('stdoutEof', $outputComplete), @('stderrEof', $stderrReader.Eof))) {
+                if ($boundary[1]) {
+                    if ($diagnostic -and -not $diagnostic[$boundary[0]]) { $diagnostic[$boundary[0]]=$true; $newEof=$true }
+                    if ($pv -and $pv.Value -and -not $pv.Value.value[$boundary[0]]) { $pv.Value.value[$boundary[0]]=$true; Save-AgyPublicProof $pv.Value }
+                }
+            }
+            if ($newEof) { Send-CliPublicDiagnostic 'EOF' 'WAITING_CLI_EXIT' $true }
+            if ($process.HasExited -and -not $exitObserved) {
+                $exitObserved = $true
+                $pv=Get-Variable StudioAgyPublicProof -Scope Script -ErrorAction SilentlyContinue
+                if ($pv -and $pv.Value) { $pv.Value.value.nativeExitCode=$process.ExitCode; Save-AgyPublicProof $pv.Value }
+                if ($diagnostic) { $diagnostic.processExited = $true }
+                Send-CliPublicDiagnostic 'PROCESS_EXIT' 'WAITING_CLI_EXIT' $true
+            }
             # Child exit is insufficient: finish input and drain callbacks and
             # stderr to EOF within the SAME absolute execution deadline.
-            if ($process.HasExited -and $stdinClosed -and $outputComplete -and $stderrTask.IsCompleted) { break }
+            if ($process.HasExited -and $stdinClosed -and $outputComplete -and $stderrReader.Eof) { break }
             $remainingMs = [Math]::Min($DeadlineUnixMs, $(if ($stdinClosed) { $DeadlineUnixMs } else { $inputDeadline })) - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-            if ($remainingMs -gt 0 -and -not ($lineTask -and $lineTask.IsCompleted)) {
-                Start-Sleep -Milliseconds ([int][Math]::Min(5, $remainingMs))
+            if ($remainingMs -gt 0 -and -not $stdoutReader.HasLines -and
+                -not ($stdoutTask.IsCompleted -and -not $stdoutReader.Eof) -and -not ($stderrTask.IsCompleted -and -not $stderrReader.Eof)) {
+                Start-Sleep -Milliseconds ([int][Math]::Min(1, $remainingMs))
             }
         }
         if ($DeadlineUnixMs -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { throw 'EXECUTION_TIMEOUT: CLI deadline exhausted during final drain.' }
-        $stdoutStr = if ($OnStdoutLine) { $stdoutBuffer.ToString() } else { $stdoutTask.GetAwaiter().GetResult() }
-        $stderrStr = $stderrTask.GetAwaiter().GetResult()
+        $null = $stdoutTask.GetAwaiter().GetResult()
+        $null = $stderrTask.GetAwaiter().GetResult()
+        $stdoutStr = $stdoutReader.Text
+        $stderrStr = $stderrReader.Text
         $exitCode = $process.ExitCode
-    } catch { $failure = $_ }
+    } catch { $failure = $_; Send-CliPublicDiagnostic 'FAILURE' }
     finally {
         # Cancel then kill before closing stdin: disposing a writer with a pending
         # write must never block on a child that is no longer consuming input.
         try { $inputCancellation.Cancel() } catch { $cleanupErrors.Add($_.Exception.Message) }
         if ($null -ne $job) {
-            try { $job.StopAndWait() } catch { $cleanupErrors.Add($_.Exception.Message) }
+            try { $job.StopAndWait($DeadlineUnixMs) } catch { $cleanupErrors.Add($_.Exception.Message) }
             try { $job.Dispose() } catch { $cleanupErrors.Add($_.Exception.Message) }
         }
         if ($started) {
             try {
                 if (-not $process.HasExited) { $process.Kill($true) }
-                if (-not $process.WaitForExit(5000)) { throw 'PROCESS_TREE_CLEANUP_TIMEOUT: Original CLI is still active.' }
+                $cleanupWaitMs = [int][Math]::Max(0, [Math]::Min(5000, $DeadlineUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()))
+                if (-not $process.WaitForExit($cleanupWaitMs)) { throw 'PROCESS_TREE_CLEANUP_TIMEOUT: Original CLI is still active.' }
             } catch { $cleanupErrors.Add($_.Exception.Message) }
             # Kill releases pending pipe operations. Dispose the raw streams to
             # abort reads held open by a failed child, then observe every task.
@@ -170,15 +211,21 @@ function Invoke-CliWithTimeout {
                 try { $stream.Dispose() } catch { $cleanupErrors.Add($_.Exception.Message) }
             }
         }
+        if ($stdoutReader) { $stdoutReader.ReleaseWhenComplete() }
+        if ($stderrReader) { $stderrReader.ReleaseWhenComplete() }
         foreach ($task in @($inputTask, $lineTask, $stdoutTask, $stderrTask)) {
             if ($null -eq $task) { continue }
             try {
-                if (-not $task.IsCompleted -and -not $task.Wait(1000)) { $cleanupErrors.Add('CLI_IO_CLEANUP_TIMEOUT: Pending pipe operation.') }
+                $cleanupWaitMs = [int][Math]::Max(0, [Math]::Min(1000, $DeadlineUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()))
+                if (-not $task.IsCompleted -and -not $task.Wait($cleanupWaitMs)) { $cleanupErrors.Add('CLI_IO_CLEANUP_TIMEOUT: Pending pipe operation.') }
             } catch { $null = $task.Exception } # observed failed/cancelled I/O
             if ($task.IsCompleted) { try { $task.Dispose() } catch { $cleanupErrors.Add($_.Exception.Message) } }
+            else { [DualAgentStudio.CliPipeReader]::ObserveCompletion($task) }
         }
         try { $inputCancellation.Dispose() } catch { $cleanupErrors.Add($_.Exception.Message) }
         try { $process.Dispose() } catch { $cleanupErrors.Add($_.Exception.Message) }
+        if ($diagnostic) { $diagnostic.cleanupComplete = $cleanupErrors.Count -eq 0 }
+        Send-CliPublicDiagnostic 'CLEANUP'
     }
     if ($cleanupErrors.Count) {
         $reason = if ($null -ne $failure) { $failure.Exception.Message } else { 'CLI_RESOURCE_CLEANUP_FAILED' }
@@ -186,10 +233,10 @@ function Invoke-CliWithTimeout {
     }
     if ($null -ne $failure) { throw $failure }
 
-    if (-not [string]::IsNullOrEmpty($stdoutStr)) {
+    if (-not $SuppressOutput -and -not $diagnostic -and -not [string]::IsNullOrEmpty($stdoutStr)) {
         Write-Host $stdoutStr.TrimEnd() -ForegroundColor Gray
     }
-    if (-not [string]::IsNullOrEmpty($stderrStr)) {
+    if (-not $SuppressOutput -and -not $diagnostic -and -not [string]::IsNullOrEmpty($stderrStr)) {
         Write-Host $stderrStr.TrimEnd() -ForegroundColor DarkGray
     }
 

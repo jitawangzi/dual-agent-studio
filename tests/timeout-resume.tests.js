@@ -225,9 +225,15 @@ test('AGY deadline replacement also preserves original HEAD legacy argument shap
     const f = fakeAgy(t), adapter = path.join(f.root, 'legacy-adapter.ps1');
     const source = fs.readFileSync(path.join(__dirname, '../engine/provider-adapters.ps1'), 'utf8');
     const streamArgs = "@('--dangerously-skip-permissions', '--print-timeout', '25m', '--input-format', 'stream-json', '--output-format', 'stream-json', '--print=')";
-    assert.equal(source.split(streamArgs).length, 2);
+    const legacyArgs = "@('--dangerously-skip-permissions', '--print-timeout', '25m', '--print', '')";
+    // The preserved original dirty delta uses streamArgs; a clean HEAD task
+    // projection already uses legacyArgs. Exercise the same legacy wire input
+    // from either exact source form, with a single unambiguous replacement.
+    const forms = [streamArgs, legacyArgs].filter(form => source.includes(form));
+    assert.equal(forms.length, 1);
+    assert.equal(source.split(forms[0]).length, 2);
     fs.copyFileSync(path.join(__dirname, '../engine/agy-session.ps1'), path.join(f.root, 'agy-session.ps1'));
-    fs.writeFileSync(adapter, source.replace(streamArgs, "@('--dangerously-skip-permissions', '--print-timeout', '25m', '--print', '')"));
+    fs.writeFileSync(adapter, source.replace(forms[0], legacyArgs));
     const script = path.join(f.root, 'legacy.ps1'), output = path.join(f.root, 'legacy-result.json');
     const quote = value => "'" + value.replace(/'/g, "''") + "'";
     fs.writeFileSync(script, `
@@ -408,12 +414,16 @@ test('Windows helper rejects a mismatched process identity and cancellation leav
 for (const staysAlive of [false, true]) {
     test(`stdout callback deadline bounds continuously ready lines with child ${staysAlive ? 'alive' : 'exited'}`, async t => {
         const f = fixture(t), script = path.join(f.root, 'drain.ps1'), resultFile = path.join(f.root, 'drain.json');
-        const cli = path.join(f.root, 'lines.js');
-        fs.writeFileSync(cli, `for(let n=0;n<120;n++) console.log(n); ${staysAlive ? 'setInterval(()=>{},1000);' : ''}`);
+        const cli = path.join(f.root, 'lines.js'), identity = path.join(f.root, 'child.pid');
+        fs.writeFileSync(cli, `require('fs').writeFileSync(${JSON.stringify(identity)},String(process.pid)); for(let n=0;n<120;n++) console.log(n); ${staysAlive ? 'setInterval(()=>{},1000);' : ''}`);
         const quote = value => "'" + value.replace(/'/g, "''") + "'";
         fs.writeFileSync(script, `
 . ${quote(path.join(__dirname, '../engine/orchestrator-lib.ps1'))}
 if($IsWindows){Add-Type -Path ${quote(path.join(__dirname, '../engine/cli-process-job.cs'))}}
+# This test measures callback starvation with delivered lines. Compile both
+# helpers before its 400 ms exercise; cold startup remains in production's
+# absolute deadline and is covered separately by the transport tests.
+Add-Type -Path ${quote(path.join(__dirname, '../engine/cli-pipe-reader.cs'))}
 $script:seen = 0
 $failure = ''
 $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -425,8 +435,11 @@ try {
         const result = await execute('pwsh', ['-NoProfile', '-File', script], { timeoutMs: 10000 });
         assert.equal(result.code, 0, result.stderr);
         const drained = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+        t.diagnostic(JSON.stringify(drained));
         assert.match(drained.failure, /EXECUTION_TIMEOUT/);
         assert(drained.seen > 0 && drained.seen < 120, JSON.stringify(drained));
         assert(drained.elapsed < 2500, JSON.stringify(drained));
+        assert(fs.existsSync(identity), 'the measured child actually started');
+        assert.throws(() => process.kill(Number(fs.readFileSync(identity, 'utf8')), 0), /ESRCH/);
     });
 }

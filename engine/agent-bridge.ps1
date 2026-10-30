@@ -4,8 +4,18 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'orchestrator-lib.ps1')
+. (Join-Path $PSScriptRoot 'agy-public-proof.ps1')
 try {
     $request = Get-Content -LiteralPath $RequestPath -Raw | ConvertFrom-Json -AsHashtable
+    if ($request['publicProofPath']) {
+        $script:StudioAgyPublicProof = @{path=$request.publicProofPath;value=(Get-Content -Raw -LiteralPath $request.publicProofPath | ConvertFrom-Json -AsHashtable)}
+        if ($script:StudioAgyPublicProof.value.attemptId -cne $request.diagnosticAttemptId -or $script:StudioAgyPublicProof.value.sessionId -cne [string]$request.sessionId) { throw 'PUBLIC_PROOF_BINDING_MISMATCH' }
+    }
+    if ($request['provider'] -eq 'antigravity' -and $request['diagnosticAttemptId']) {
+        if ($request.diagnosticAttemptId -notmatch '^[a-f0-9-]{36}$') { throw 'INVALID_DIAGNOSTIC_ATTEMPT' }
+        $script:StudioCliDiagnostic = @{attemptId=$request.diagnosticAttemptId;sequence=0;lastProgressUnixMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();
+            phase='UNKNOWN';terminalReceived=$false;processExited=$false;stdoutEof=$false;stderrEof=$false;cleanupComplete=$false;postTerminalExitMs=15000}
+    }
     $arguments = @{
         Provider = $request['provider']; Prompt = $request['prompt']; WorkspaceRoot = $request['workspaceRoot']
         Model = $request['model']; ReasoningEffort = $request['reasoningEffort']; SessionId = $request['sessionId']
@@ -32,9 +42,20 @@ try {
         $arguments.RequireSessionContinuation = $request['requireSessionContinuation']
     }
     $answer = Invoke-AgentText @arguments
+    if (Get-Variable StudioAgyPublicProof -Scope Script -ErrorAction SilentlyContinue) {
+        $script:StudioAgyPublicProof.value.nativeValidation='PASSED'
+        Save-AgyPublicProof $script:StudioAgyPublicProof
+    }
     [IO.File]::WriteAllText($OutputPath, [string]$answer, [Text.UTF8Encoding]::new($false))
+    Send-CliPublicDiagnostic 'BRIDGE_COMPLETE' 'WAITING_CLI_EXIT' $true
     exit 0
 } catch {
-    [Console]::Error.WriteLine($_.Exception.Message)
+    if (Get-Variable StudioCliDiagnostic -Scope Script -ErrorAction SilentlyContinue) {
+        $code = [regex]::Match($_.Exception.Message, '[A-Z][A-Z0-9_]{3,}').Value
+        if (-not $code) { $code = 'AGENT_EXECUTION_FAILED' }
+        if ($_.Exception.Message -match 'unknown flag: --json-schema') { $code = 'AGENT_EXECUTION_FAILED: unknown flag: --json-schema' }
+        if ($_.Exception.Message -match '^AGENT_EXECUTION_FAILED: (QUOTA_EXHAUSTED|RATE_LIMIT|AUTH_REQUIRED|PERMISSION_DENIED)$') { $code = $_.Exception.Message }
+        [Console]::Error.WriteLine($code)
+    } else { [Console]::Error.WriteLine($_.Exception.Message) }
     exit 1
 }

@@ -40,7 +40,10 @@ $promptText=([Console]::In.ReadToEnd()|ConvertFrom-Json).message.content
 if($promptText -eq 'unsupported-schema'){[Console]::Error.WriteLine('unknown flag: --json-schema');exit 2}
 if($promptText -eq 'invalid-id'){$id='../invalid'}
 if($promptText -eq 'init-mismatch'){$id=[guid]::NewGuid().ToString('D')}
-if($promptText -notin @('missing-identity','step-only')){[Console]::Out.WriteLine((@{event='init';conversation_id=$id;init=@{json_schema=if($promptText -eq 'wrong-init-echo'){@{type='array'}}else{$schema}}}|ConvertTo-Json -Depth 40 -Compress));[Console]::Out.Flush()}
+# Startup-mode fixtures already emitted their single native init before stdin.
+# Keep the large-stdin/cancel assertions on a valid stream, rather than adding
+# an accidental second init unrelated to the transport behavior under test.
+if(${startup ? '$false' : '$true'} -and $promptText -notin @('missing-identity','step-only')){[Console]::Out.WriteLine((@{event='init';conversation_id=$id;init=@{json_schema=if($promptText -eq 'wrong-init-echo'){@{type='array'}}else{$schema}}}|ConvertTo-Json -Depth 40 -Compress));[Console]::Out.Flush()}
 $contexts[$id]=@($prior)+@($promptText)
 [IO.File]::WriteAllText($contextsPath,($contexts|ConvertTo-Json -Depth 8 -Compress))
 if($promptText -eq 'hang'){Start-Sleep -Seconds 30}
