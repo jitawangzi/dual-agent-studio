@@ -6,7 +6,7 @@ function Send-CliPublicDiagnostic {
     if (-not $variable -or -not $variable.Value) { return }
     $state = $variable.Value
     if (-not $Phase) { $Phase = $state.phase }
-    if ($Kind -notin @('START','INIT','TERMINAL','PROCESS_EXIT','EOF','CLEANUP','FAILURE','BRIDGE_COMPLETE','HEARTBEAT')) { throw 'INVALID_PUBLIC_DIAGNOSTIC_KIND' }
+    if ($Kind -notin @('START','INIT','STEP','TERMINAL','PROCESS_EXIT','EOF','CLEANUP','FAILURE','BRIDGE_COMPLETE','HEARTBEAT')) { throw 'INVALID_PUBLIC_DIAGNOSTIC_KIND' }
     if ($Phase -notin @('UNKNOWN','EXECUTING_TOOL','WAITING_SUBAGENT','WAITING_MODEL','WAITING_CLI_EXIT')) { throw 'INVALID_PUBLIC_DIAGNOSTIC_PHASE' }
     $at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $state.sequence++

@@ -96,6 +96,7 @@ function Invoke-CliWithTimeout {
     $diagnostic = if ($diagnosticVariable) { $diagnosticVariable.Value } else { $null }
     $terminalDeadline = [long]::MaxValue
     $exitObserved = $false
+    $lastHeartbeat = [long]0
     try {
         if (-not ('DualAgentStudio.CliPipeReader' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'cli-pipe-reader.cs') }
         if ($IsWindows) {
@@ -127,6 +128,10 @@ function Invoke-CliWithTimeout {
         while ($true) {
             $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             if ($now -ge $DeadlineUnixMs) { throw "EXECUTION_TIMEOUT: $RoleName CLI timed out after $budgetMs milliseconds." }
+            if ($diagnostic -and $now - $lastHeartbeat -ge 5000) {
+                $lastHeartbeat = $now
+                Send-CliPublicDiagnostic 'HEARTBEAT' $diagnostic.phase
+            }
             if ($diagnostic -and $diagnostic.terminalReceived -and $terminalDeadline -eq [long]::MaxValue) {
                 $terminalDeadline = [Math]::Min($DeadlineUnixMs, $now + $diagnostic.postTerminalExitMs)
             }

@@ -1048,6 +1048,11 @@ function initSSE() {
     } catch {}
   });
 
+  // Fetch the durable projection; do not render native/event bodies. The
+  // refresh request sequence already rejects stale workspace/attempt responses.
+  eventSource.addEventListener('run_update', () => refreshRuns());
+  eventSource.addEventListener('run_idle', () => fetchStatus());
+
   eventSource.addEventListener('mailbox_update', (e) => {
     try {
       const mailbox = JSON.parse(e.data);
@@ -1580,6 +1585,9 @@ async function selectRun(id) {
 }
 let decisionPlans = [], decisionPlansRunId = '';
 function renderRun(run) {
+  window.reviewActivityRecord = run;
+  const activityBox = document.getElementById('runActivity');
+  if (activityBox && window.ReviewActivityUI) activityBox.textContent = window.ReviewActivityUI.describe(run);
   const summary = document.getElementById('runSummary'), ledger = document.getElementById('bugLedger');
   const resume = document.getElementById('btnResumeRun');
   document.getElementById('runDecision').hidden = !run || !['NEEDS_ATTENTION', 'REJECTED_MAX_ROUNDS'].includes(run.status);
@@ -1657,6 +1665,11 @@ function renderRun(run) {
     }
   }).catch(() => {});
 }
+
+setInterval(() => {
+  const box = document.getElementById('runActivity');
+  if (box && window.ReviewActivityUI) box.textContent = window.ReviewActivityUI.describe(window.reviewActivityRecord);
+}, 1000);
 async function resumeRun() {
   if (!selectedRunId) return;
   try {

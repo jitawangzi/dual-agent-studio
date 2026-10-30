@@ -319,6 +319,7 @@
                 <button id="btnResumeRun" class="btn btn-sm btn-secondary" onclick="resumeRun()" disabled>恢复运行</button>
               </div>
               <div id="runSummary" aria-live="polite">每次运行独立保存；恢复时先测试、复核当前代码。</div>
+              <div id="runActivity" aria-live="polite" style="white-space:pre-line"></div>
               <div id="runBudgetBox"></div>
               <div id="runDecision" hidden>
                 <label for="runDecisionText">人工决策 / 争议处理依据（保留原 Bug 台账）</label>
@@ -855,6 +856,7 @@
   <script src="execution-budget.js"></script>
   <script src="targeted-review.js"></script>
   <script src="decisions.js"></script>
+  <script src="review-activity.js"></script>
   <script src="app.js"></script>
   <script src="audit.js"></script>
   <script src="audit-closure.js"></script>

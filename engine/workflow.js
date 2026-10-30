@@ -15,6 +15,7 @@ const { correctionLimit, isOutputFormatError, correctionPrompt, sourceEvidenceFl
 const { classifyProviderError } = require('./provider-errors');
 const { reviewOutput } = require('./agy-review-output.js');
 const contexts = require('./review-contexts');
+const activity = require('./review-activity');
 
 const reviewSchema = `Return ONLY one JSON object, no preface or markdown. New issues omit IDs; the engine assigns them.
 {"verdict":"APPROVED|REJECTED|NEEDS_DECISION","summary":"string","scopeComplete":true,"acceptanceComplete":true,"coverage":["actual files/checks"],"issues":[],"verifications":[],"coverageDetails":[{"target":"file/check","status":"CHECKED","checks":"string","limitations":"string"}]}
@@ -121,6 +122,7 @@ class Workflow {
             if (['RUNNING', 'CREATED'].includes(run.status)) {
                 run.status = 'INTERRUPTED'; run.error = '服务重启；显式继续时将检查持久化阶段和当前源码。';
                 interruptOpenAttempts(run);
+                activity.interrupted(run);
                 changed = true;
             }
             if (recoverBudget(run)) changed = true;
@@ -368,6 +370,9 @@ class Workflow {
                 if (timeoutMs < 1) throw new Error('EXECUTION_TIMEOUT: Original review part deadline exhausted.');
                 try { response = await this.agent(request, { signal: effectiveSignal, timeoutMs, deadlineUnixMs,
                     attemptId, diagnosticPath:artifact('diagnostic.json'), publicProofPath:proofPath,
+                    onDiagnostic:value=>{
+                        if(!effectiveSignal.aborted&&activity.update(run,attemptId,value))this.save(run,'review_activity');
+                    },
                     onOutput: (text, stream) => {
                         fs.appendFileSync(artifact('log.txt'), text);
                         this.emit('log', { time: now(), type: stream, message: text, runId: run.id });

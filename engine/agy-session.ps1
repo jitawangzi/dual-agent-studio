@@ -42,7 +42,7 @@ function Initialize-AgyNativeSession {
     if ($ExpectedSchema -and -not $SchemaPolicy) { throw 'INVALID_AGY_REVIEW_SCHEMA: Expected schema requires a policy binding.' }
     $jsonEqual = if ($SchemaPolicy) { ${function:Test-AgyJsonEqual} } else { $null }
     $publicFailure = ${function:Get-AgyPublicFailure}
-    $state = @{ id = $null; seenIdentity = $false; linesSeen = 0; initObserved = $false; terminalCount = 0 }
+    $state = @{ id = $null; seenIdentity = $false; linesSeen = 0; publicStepIndex = -1; publicStepType = ''; publicTool = ''; publicLifecycle = ''; initObserved = $false; terminalCount = 0 }
     $proofVariable = Get-Variable StudioAgyPublicProof -Scope Script -ErrorAction SilentlyContinue
     $proof = if ($proofVariable) { $proofVariable.Value } else { $null }
     $diagnosticVariable = Get-Variable StudioCliDiagnostic -Scope Script -ErrorAction SilentlyContinue
@@ -123,6 +123,26 @@ function Initialize-AgyNativeSession {
         if ($event['event'] -eq 'init') {
             if ($state.initObserved) { throw 'INVALID_AGY_STREAM: Duplicate init.' }
             $state.initObserved = $true; Send-CliPublicDiagnostic 'INIT' 'UNKNOWN' $true
+        }
+        if ($event['event'] -eq 'step_update' -and $event['step_update'] -is [Collections.IDictionary]) {
+            $step = $event['step_update']; $index = $step['step_index']
+            # One bounded high-water lifecycle, based on observed public states.
+            # Identity-less, unknown-state, stale and regressive events do not
+            # renew idle time. Tool completion is progress once at the same index.
+            $bound = $step['conversation_id'] -is [string] -and $step['conversation_id'] -ceq $state.id
+            if ($bound -and ($index -is [int] -or $index -is [long]) -and $index -ge 0 -and
+                $step['state'] -cin @('ACTIVE','DONE','ERROR') -and $step['step_type'] -cin @('tool','finish','user_input','system_message','agent_response','checkpoint')) {
+                $forward = $index -gt $state.publicStepIndex
+                if ($index -eq $state.publicStepIndex -and $state.publicLifecycle -ceq 'ACTIVE' -and $step['state'] -cin @('DONE','ERROR')) {
+                    $forward = ($step['step_type'] -ceq $state.publicStepType -and $step['tool_name'] -ceq $state.publicTool) -or
+                        ($state.publicStepType -ceq 'tool' -and $state.publicTool -ceq 'finish' -and $step['step_type'] -ceq 'finish' -and $step['state'] -ceq 'DONE')
+                }
+                if ($forward) {
+                    $state.publicStepIndex=$index; $state.publicStepType=$step['step_type']; $state.publicTool=$step['tool_name']; $state.publicLifecycle=$step['state']
+                    $phase = if ($step['step_type'] -ceq 'tool' -and $step['state'] -ceq 'ACTIVE' -and $step['tool_name'] -cin @('run_command','read_file','manage_task','finish','write_file','edit_file')) { 'EXECUTING_TOOL' } else { 'UNKNOWN' }
+                    Send-CliPublicDiagnostic 'STEP' $phase $true
+                }
+            }
         }
         if ($event['event'] -eq 'result') {
             if ($publicDiagnostic) { $publicDiagnostic.terminalReceived = $true }

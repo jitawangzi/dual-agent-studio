@@ -1,7 +1,6 @@
 'use strict';
-const fs=require('fs');
 const {atomicJson}=require('./run-store');
-const KINDS=new Set(['START','INIT','TERMINAL','PROCESS_EXIT','EOF','CLEANUP','FAILURE','BRIDGE_COMPLETE','HEARTBEAT']);
+const KINDS=new Set(['START','INIT','STEP','TERMINAL','PROCESS_EXIT','EOF','CLEANUP','FAILURE','BRIDGE_COMPLETE','HEARTBEAT']);
 const PHASES=new Set(['UNKNOWN','EXECUTING_TOOL','WAITING_SUBAGENT','WAITING_MODEL','WAITING_CLI_EXIT']);
 // A bounded public journal. Native text and exception prose never enter it.
 class CliDiagnostics {
@@ -26,14 +25,16 @@ class CliDiagnostics {
             !KINDS.has(raw.kind)||!PHASES.has(raw.phase)||typeof raw.meaningful!=='boolean')return false;
         for(const k of ['terminalReceived','processExited','stdoutEof','stderrEof','cleanupComplete'])if(typeof raw[k]!=='boolean')return false;
         const event={sequence:raw.sequence,at:new Date(raw.atUnixMs).toISOString(),kind:raw.kind,phase:raw.phase,meaningful:raw.meaningful};
+        if(v.lastTransportAt&&event.at<v.lastTransportAt)return false;
+        const important=raw.kind!=='HEARTBEAT'&&raw.kind!=='STEP'||v.phase!==raw.phase;
         v.sequence=raw.sequence;v.phase=raw.phase;v.lastTransportAt=event.at;
         if(raw.meaningful)v.lastProgressAt=event.at;
         for(const k of ['terminalReceived','processExited','stdoutEof','stderrEof','cleanupComplete'])v[k]||=raw[k];
         v.events.push(event);if(v.events.length>128)v.events.shift();
-        this.flush();this.callback(this.snapshot());return true;
+        if(important||this.clock()-(this.lastFlush||0)>=1000){this.flush();this.callback(this.snapshot());}return true;
     }
     snapshot(){return JSON.parse(JSON.stringify(this.value));}
-    flush(){if(this.file)atomicJson(this.file,this.value);}
+    flush(){if(this.file)atomicJson(this.file,this.value);this.lastFlush=this.clock();}
     finish(status,code='UNKNOWN') {
         this.value.status=status;this.value.finishedAt=new Date(this.clock()).toISOString();
         this.value.errorCode=/^[A-Z][A-Z0-9_]{2,80}$/.test(code)?code:'UNKNOWN';
