@@ -203,6 +203,17 @@ function capsule(w,run,epoch,reports) {
         ledgerDigest:digest(entries),columns:['partId','artifact','artifactSHA256','report'],
         prior:compact(reports.map((r,i)=>[entries[i].id,entries[i].artifact,entries[i].digest,view(r)]))};
 }
+function checkpointManifest(run,epoch,context,reports) {
+    // Construction follows capsule()/validateCached: counts and hashes bind
+    // already verified evidence. An acknowledgement never claims source reading
+    // or transfers model-authored coverage/findings into the authoritative ledger.
+    const entries=run.materialReviewProgress.parts;
+    return {version:1,receiptOnly:true,epochId:epoch.id,binding:epoch.binding,packageId:epoch.packageId,
+        logicalSessionId:context.sessionId,capsuleDigest:context.capsule.digest,receiptCount:entries.length,
+        receiptsDigest:digest(entries),coverageDigest:digest(reports.map(r=>({coverage:r.coverage,coverageDetails:r.coverageDetails}))),
+        findingsDigest:digest(reports.map(r=>({summary:r.summary,issues:r.issues,verifications:r.verifications,acceptanceChecks:r.acceptanceChecks}))),
+        findingsCount:reports.reduce((n,r)=>n+(r.issues?.length||0)+(r.verifications?.length||0),0)};
+}
 async function prepareCall(w,run,epoch,partId,reports,{attestation=false,signal,assertCurrent=async()=>{}}={}) {
     assertBinding(run,epoch,epoch.phase==='TARGET_REVIEW');
     if(epoch.pending)throw Error('REVIEW_CONTEXT_UNCERTAIN_CALL: Previous call failed or was interrupted. No automatic replay; use explicit whole-review restart.');
@@ -226,7 +237,8 @@ async function prepareCall(w,run,epoch,partId,reports,{attestation=false,signal,
         const receipt={epochId:epoch.id,binding:epoch.binding,capsuleDigest:context.capsule.digest};
         const candidate={scopeComplete:false,acceptanceComplete:false,verdict:'REJECTED',summary:'Checkpoint transport receipt only; no source coverage.',coverage:[],issues:[],verifications:[],acceptanceChecks:[]};
         const response={...candidate,coverage:[marker('checkpoint',receipt)]};
-        const prompt='READ-ONLY reviewer checkpoint transport, not a source review or approval. These are validated public prior reports, not original source. Preserve every prior finding and verification. Never claim this capsule re-reads source. The domain-separated coverage string is transport metadata only; it counts as zero inspected source parts. Use ONLY existing canonical schema fields. Return the supplied report with its exact coverage string if receipt is valid. Any new finding, disagreement, acceptance concern or missing source must be reported honestly and blocks this epoch; never suppress it for an acknowledgement.\nCHECKPOINT_CAPSULE_DATA '+bytes.toString('utf8')+'\nCHECKPOINT_ACK_REQUIRED '+JSON.stringify({receipt,report:response});
+        const manifest=checkpointManifest(run,epoch,context,reports);
+        const prompt='READ-ONLY lightweight receipt acknowledgement only. The controller has deterministically verified immutable part reports, their coverage/findings and logical/native session provenance before constructing this digest manifest. Confirm receipt of this binding, not the truth of unseen source. Complete original findings/refutations remain immutable artifacts and will be supplied to final reconciliation. Do not re-review sources. Do not reread coordinator code. Do not rerun already passing unchanged tests. Do not use tools for routine receipt acknowledgement. New concrete defects or missing evidence must be reported honestly and block the epoch; never suppress concerns to echo a candidate. A separate source review or final audit may request precise missing context and must retain strictness. This acknowledgement adds ZERO source coverage, ZERO gate executions, cannot close findings, reset budgets, or approve the final result. Use ONLY existing canonical schema fields and return the supplied conservative report with the exact domain-separated coverage marker.\nCHECKPOINT_CAPSULE_DATA '+JSON.stringify(manifest)+'\nCHECKPOINT_ACK_REQUIRED '+JSON.stringify({receipt,report:response});
         if(prompt.length+JSON.stringify(response).length+1000>run.config.reviewMaterials.maxPromptChars)throw Error('REVIEW_CONTEXT_PROMPT_LIMIT');
         context.checkpoint=await maintenanceCall(w,run,epoch,context,'checkpoint',prompt,text=>maintenanceReport(JSON.parse(text),'checkpoint',receipt,candidate),assertCurrent,signal);
         w.save(run,'review_context_seeded');
