@@ -14,6 +14,7 @@ const { validateReceipt, aggregate } = require('./review-packages');
 const { correctionLimit, isOutputFormatError, correctionPrompt } = require('./review-output-recovery');
 const { classifyProviderError } = require('./provider-errors');
 const { reviewOutput } = require('./agy-review-output.js');
+const contexts = require('./review-contexts');
 
 const reviewSchema = `Return ONLY one JSON object, no preface or markdown. New issues omit IDs; the engine assigns them.
 {"verdict":"APPROVED|REJECTED|NEEDS_DECISION","summary":"string","scopeComplete":true,"acceptanceComplete":true,"coverage":["actual files/checks"],"issues":[],"verifications":[],"coverageDetails":[{"target":"file/check","status":"CHECKED","checks":"string","limitations":"string"}]}
@@ -160,6 +161,7 @@ class Workflow {
             devModel: String(config.devModel || ''), reviewModel: String(config.reviewModel || ''),
             devReasoningEffort: String(config.devReasoningEffort || ''), reviewReasoningEffort: String(config.reviewReasoningEffort || ''),
             devSessionId: crypto.randomUUID(), reviewSessionId: crypto.randomUUID() };
+        if(config.reviewContexts!==undefined){normalized.reviewContexts=contexts.options(config.reviewContexts);if(normalized.reviewProvider!=='antigravity')throw new Error('REVIEW_CONTEXT_PROVIDER_REQUIRED');}
         if (normalized.maxRounds < normalized.cleanRoundsRequired) throw new Error('MAX_ROUNDS_BELOW_CLEAN_ROUNDS');
         if (/^\s*(exit\s+0|true|echo\s+.*)\s*;?\s*$/i.test(normalized.verifyCommand)) throw new Error('REAL_TEST_COMMAND_REQUIRED');
         const supported = ['claude', 'copilot', 'codex', 'antigravity', 'aider', 'pi', 'cursor', 'mock'];
@@ -253,6 +255,7 @@ class Workflow {
         recoverBudget(run);
         return this.launch(run);
     }
+    restartReview(id,input){return require('./review-restart').restart(this,id,input);}
     reusableGate(run, snapshot) {
         const gate = run.testGate;
         if (gate?.status !== 'PASS' || gate.exitCode !== 0 || gate.sourceChanged !== false ||
@@ -269,6 +272,10 @@ class Workflow {
         const snapshot = await this.snapshot(run.workspaceRoot, signal);
         const materialSource = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
         const gateReusable = this.reusableGate(run,snapshot) && materials.gateMatches(run.testGate,materialSource);
+        if(run.reviewEpoch&&run.reviewEpoch.phase===phase&&run.reviewEpoch.round===run.round){
+            contexts.assertBinding(run,run.reviewEpoch,run.reviewEpoch.phase==='TARGET_REVIEW');
+            if(!gateReusable)throw new Error('REVIEW_CONTEXT_GATE_OR_SOURCE_CHANGED: Whole-review restart cannot adopt stale evidence.');
+        }
         const trustedPhase = checkpoint?.version === 1 && checkpoint.round === run.round && checkpoint.phase === phase;
         // Old DEV records still need developer finalization. Uncertain review evidence is retested.
         run.phase = ['TEST', 'REVIEW', 'TARGET_REVIEW', 'DECIDE', 'COMPLETE'].includes(phase) ||
@@ -332,6 +339,7 @@ class Workflow {
     }
     async call(run, role, prompt, signal, accept = value => value, recovery = {}) {
         if (signal.aborted) throw new Error('RUN_CANCELLED');
+        if(role==='review'&&run.config.reviewContexts&&prompt.length>run.config.reviewMaterials.maxPromptChars)throw new Error('REVIEW_CONTEXT_PROMPT_LIMIT');
         const prefix = role === 'review' ? 'review' : 'dev';
         const invocation = `${run.round}-${role}-${crypto.randomUUID()}`;
         const artifact = name => this.store.file('runs', run.id, `${invocation}.${name}`);
@@ -342,7 +350,8 @@ class Workflow {
             workspaceRoot: run.workspaceRoot, role, prompt,
             requireSessionContinuation: role === 'review' && run.config.reviewProvider === 'antigravity' && (recovery.requireSessionContinuation || (run.materialReviewProgress?.parts.length || 0) > 0),
             sessionDirectory: path.join(this.store.root, 'sessions') };
-        if (role === 'review' && request.provider === 'antigravity') request.reviewOutputKind = run.phase === 'TARGET_REVIEW' ? 'targeted' : 'review';
+        if(role==='review'&&recovery.context){request.sessionId=recovery.sessionId;request.requireSessionContinuation=recovery.requireSessionContinuation;}
+        if (role === 'review' && request.provider === 'antigravity') request.reviewOutputKind = recovery.maintenance ? 'review' : run.phase === 'TARGET_REVIEW' ? 'targeted' : 'review';
         // Ledger checkpoints: before the provider, after output, after validation (accept).
         const meta = { stepId: `round-${run.round}:${run.phase}`, role, phase: run.phase, provider: request.provider,
             promptArtifact: path.basename(artifact('prompt.txt')),
@@ -360,7 +369,13 @@ class Workflow {
                         fs.appendFileSync(artifact('log.txt'), text);
                         this.emit('log', { time: now(), type: stream, message: text, runId: run.id });
                     }, onSpawn: proc => { run.activePid = proc.pid; this.save(run, 'process_started', { pid: proc.pid, invocation }); } });
-                } finally { run.activePid = null; }
+                } finally {
+                    if(recovery.context&&run.activePid){
+                        let alive=true;try{process.kill(run.activePid,0);}catch(error){alive=error.code!=='ESRCH';}
+                        if(alive)throw new Error('REVIEW_CONTEXT_PROCESS_STILL_RUNNING: Previous bridge cleanup is not proven; restart is blocked.');
+                    }
+                    run.activePid = null;
+                }
                 if (effectiveSignal.aborted) throw effectiveSignal.reason || new Error('RUN_CANCELLED');
                 fs.writeFileSync(artifact('response.txt'), response);
                 run.lastResponseArtifact=path.basename(artifact('response.txt'));
@@ -397,7 +412,7 @@ Return ONLY JSON:
 "verifications":[{"id":"BUG-0001","result":"RESOLVED|UNRESOLVED|DISPUTED","evidence":"..."}]}
 Do not list the same bug in both issues and verifications. APPROVED requires no outstanding confirmed bugs and complete scope.`;
     }
-    async prepareReviewMaterials(run, snapshot, signal, basePrompt, endInstructions = reviewSchema) {
+    async prepareReviewMaterials(run, snapshot, signal, basePrompt, endInstructions = reviewSchema, validateOnly = false) {
         if (!this.reusableGate(run,snapshot)) throw new Error('REVIEW_MATERIAL_GATE_INVALID');
         const gate = run.testGate;
         const evidence = fs.readFileSync(this.store.file('runs',run.id,gate.artifact),'utf8');
@@ -434,6 +449,7 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
             const bytes = fs.readFileSync(this.store.file('runs',run.id,existing.artifact));
             reused = hash(bytes) === existing.digest && bytes.equals(Buffer.from(JSON.stringify(material,null,2)));
         } catch {}
+        if(validateOnly){if(!reused||!material.manifest.complete)throw new Error('REVIEW_RESTART_MATERIAL_CHANGED');return material;}
         run.reviewMaterials = reused ? existing : materials.persist(this.store,run,material);
         this.save(run,reused?'review_materials_reused':'review_materials_prepared');
         if (!material.manifest.complete) {
@@ -446,11 +462,15 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
     async reviewMaterialParts(run, material, snapshot, signal, targeted = false) {
         const multipart = material.parts.length > 1;
         const pending = run.bugs.filter(b=>b.status!==CLOSED);
+        const epoch=contexts.open(this,run,material,targeted);
         const identity = hash(JSON.stringify({id:material.manifest.id,round:run.round,phase:run.phase,
             session:run.reviewSessionId,provider:run.config.reviewProvider,model:run.config.reviewModel,effort:run.config.reviewReasoningEffort,
-            ...(run.config.reviewProvider==='antigravity'?{schemaPolicy:reviewOutput(targeted?'targeted':'review').policy}:{})}));
+            ...(run.config.reviewProvider==='antigravity'?{schemaPolicy:reviewOutput(targeted?'targeted':'review').policy}:{}),...(epoch?{epochId:epoch.id}:{})}));
+        if(epoch&&run.materialReviewProgress?.identity&&run.materialReviewProgress.identity!==identity)throw new Error('REVIEW_CONTEXT_PROGRESS_BINDING_CHANGED');
         if(run.materialReviewProgress?.identity!==identity)run.materialReviewProgress={identity,packageId:material.manifest.id,parts:[]};
         const progress=run.materialReviewProgress;
+        if(epoch&&(!Array.isArray(progress.parts)||progress.parts.some((p,i)=>p.id!==material.parts[i]?.id)))throw new Error('REVIEW_CONTEXT_RECEIPTS_NOT_EXACT_PREFIX');
+        if(epoch&&JSON.stringify(epoch.contexts.flatMap(c=>c.parts))!==JSON.stringify(progress.parts.map(p=>p.id)))throw new Error('REVIEW_CONTEXT_RECEIPTS_INCOMPLETE: Context membership must exactly equal durable accepted receipts.');
         // Capture all review inputs, including approval and test metadata, before any
         // call. Revalidate before correction AND after it, without replaying DEV/tests.
         const binding=()=>hash(JSON.stringify({config:run.config,session:run.reviewSessionId,approval:run.approval,decisions:run.decisions,
@@ -458,6 +478,7 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
             criteria:run.acceptanceCriteria,task:run.taskPrompt,gate:run.testGate,material:run.reviewMaterials}));
         const originalBinding=binding();
         const assertCurrent=async()=>{
+            if(epoch)contexts.assertBinding(run,epoch,targeted);
             if(signal.aborted)throw new Error('RUN_CANCELLED');
             if(binding()!==originalBinding)throw new Error('REVIEW_CONFIG_CHANGED: Original review binding changed.');
             if(snapshot!==await this.snapshot(run.workspaceRoot,signal) || !materials.same(material.sourceManifest,await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths)))throw new Error('SOURCE_CHANGED_DURING_REVIEW');
@@ -488,6 +509,7 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
             const cached=progress.parts.find(p=>p.id===part.id);
             let report;
             if(cached) {
+                if(epoch)contexts.validateCached(this,run,epoch,cached);
                 const bytes=fs.readFileSync(this.store.file('runs',run.id,cached.artifact));
                 if(hash(bytes)!==cached.digest)throw new Error('MATERIAL_PART_RESPONSE_DIGEST_MISMATCH');
                 report=accept(bytes.toString('utf8'));
@@ -509,13 +531,17 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
                 while(true){
                     await assertCurrent();
                     if(Date.now()>=recovery.deadlineUnixMs)throw new Error('EXECUTION_TIMEOUT: Original review part deadline exhausted.');
+                    let contextCall;
                     try {
-                        report=await this.call(run,'review',prompt,signal,async text=>{
+                        if(epoch)contextCall=await contexts.prepareCall(this,run,epoch,part.id,reports,{signal,assertCurrent});
+                        report=await this.call(run,'review',(contextCall?.prefix||'')+prompt,signal,async text=>{
                             await assertCurrent();
+                            if(contextCall)contexts.native(this,run,contextCall.context);
                             if(Date.now()>=recovery.deadlineUnixMs)throw new Error('EXECUTION_TIMEOUT: Response exceeded original review part deadline.');
                             return accept(text);
                         },
-                            {deadlineUnixMs:recovery.deadlineUnixMs,requireSessionContinuation:continuation});
+                            {...contextCall,deadlineUnixMs:Math.min(recovery.deadlineUnixMs,epoch?.deadlineUnixMs??Infinity),requireSessionContinuation:contextCall?contextCall.requireSessionContinuation:continuation});
+                        if(contextCall)recovery.contextProof=contexts.completeCall(this,run,epoch,contextCall,part.id);
                         recovery.state='COMPLETED';break;
                     } catch(error){
                         // trackedCall has already persisted INVALID_RESPONSE and charged
@@ -523,6 +549,7 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
                         const attempt=run.callLedger?.attempts.at(-1);
                         const eligible=run.config.reviewProvider==='antigravity'&&attempt?.status==='INVALID_RESPONSE'&&isOutputFormatError(error);
                         if(!eligible)throw error;
+                        if(epoch)epoch.pending=null;
                         recovery.failures.push({attemptId:attempt.id,error:error.message,responseArtifact:attempt.responseArtifact,promptArtifact:attempt.promptArtifact,at:now()});
                         recovery.state=recovery.correctionsUsed<limit?'CORRECTION_PENDING':'EXHAUSTED';
                         this.save(run,'review_output_invalid',{partId:part.id,attemptId:attempt.id,correctionsUsed:recovery.correctionsUsed,limit});
@@ -537,7 +564,7 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
                 }
                 await assertCurrent();
                 const artifact=run.lastResponseArtifact;
-                progress.parts.push({id:part.id,artifact,digest:hash(fs.readFileSync(this.store.file('runs',run.id,artifact))),promptArtifact:run.lastReviewPromptArtifact});
+                progress.parts.push({id:part.id,artifact,digest:hash(fs.readFileSync(this.store.file('runs',run.id,artifact))),promptArtifact:run.lastReviewPromptArtifact,...(epoch?{context:recovery.contextProof}:{})});
                 this.save(run,'review_material_part_completed',{partId:part.id,packageId:material.manifest.id});
             }
             reports.push(report);
@@ -551,6 +578,8 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
         }
         await assertCurrent();
         const report=multipart?aggregate(reports,material.manifest,material.parts,pending,targeted):reports[0];
+        if(epoch&&!targeted)contexts.normalizeCoverage(report,reports,progress.parts);
+        if(epoch)await contexts.reconcile(this,run,epoch,report,reports,assertCurrent,signal);
         run.materialReviewHistory ||= [];
         run.materialReviewHistory.push({identity,packageId:material.manifest.id,phase:run.phase,round:run.round,parts:JSON.parse(JSON.stringify(progress.parts))});
         this.save(run,'review_material_parts_completed');
@@ -569,6 +598,7 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
             }
             while (run.round <= run.maxRounds) {
                 if (signal.aborted) throw new Error('RUN_CANCELLED');
+                if(run.reviewEpoch?.restartOrdinal&&run.reviewEpoch.round===run.round&&!['REVIEW','DECIDE'].includes(run.phase))throw new Error('READ_ONLY_REVIEW_RESTART_PHASE_INVALID: Gate/source invalidation or additional work requires explicit controller handling; DEV/test replay is blocked.');
                 this.save(run, 'phase');
                 if (run.phase === 'DEV') {
                     const beforeDev=await this.snapshot(run.workspaceRoot,signal);
@@ -733,6 +763,10 @@ Return ONLY JSON {"summary":"checks and limitations","verifications":[{"id":"BUG
                         run.status = 'APPROVED'; run.phase = 'COMPLETE'; break;
                     }
                     if (run.round === run.maxRounds) { run.status = 'REJECTED_MAX_ROUNDS'; run.error = '达到审查轮数上限；尚未满足全部完成条件。'; break; }
+                    if(run.reviewEpoch?.restartOrdinal&&run.reviewEpoch.round===run.round){
+                        run.status='NEEDS_ATTENTION';run.error='READ_ONLY_REVIEW_RESTART_COMPLETED: Review epoch finished; remaining findings or clean-round requirements need explicit controller handling. No DEV or test replay is authorized by this restart.';
+                        run.attention={reason:'READ_ONLY_REVIEW_RESTART_COMPLETED',summary:run.error};break;
+                    }
                     run.round++;
                     // A clean pass needs another independent review, not another code edit.
                     run.phase = clean ? 'TEST' : 'DEV';

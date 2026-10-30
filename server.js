@@ -1041,6 +1041,10 @@ const server = http.createServer(async (req, res) => {
                     const run = workflow.resume(id);
                     sendJson(res, 202, { success: true, runId: run.id }); return;
                 }
+                if (id && action === 'restart-review' && parts.length === 4) {
+                    const run = await workflow.restartReview(id, body);
+                    sendJson(res, 202, { success: true, runId: run.id, reviewEpochId: run.reviewEpoch.id }); return;
+                }
                 if (!id) {
                     const run = workflow.create(body);
                     workflow.launch(run);
