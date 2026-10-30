@@ -15,6 +15,10 @@ try {
         if ($request.diagnosticAttemptId -notmatch '^[a-f0-9-]{36}$') { throw 'INVALID_DIAGNOSTIC_ATTEMPT' }
         $script:StudioCliDiagnostic = @{attemptId=$request.diagnosticAttemptId;sequence=0;lastProgressUnixMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();
             phase='UNKNOWN';terminalReceived=$false;processExited=$false;stdoutEof=$false;stderrEof=$false;cleanupComplete=$false;postTerminalExitMs=15000}
+        if ($request.ContainsKey('postTerminalExitMs')) {
+            if (($request.postTerminalExitMs -isnot [long] -and $request.postTerminalExitMs -isnot [int]) -or $request.postTerminalExitMs -lt 1000 -or $request.postTerminalExitMs -gt 300000) { throw 'INVALID_REVIEW_LIVENESS' }
+            $script:StudioCliDiagnostic.postTerminalExitMs = $request.postTerminalExitMs
+        }
     }
     $arguments = @{
         Provider = $request['provider']; Prompt = $request['prompt']; WorkspaceRoot = $request['workspaceRoot']

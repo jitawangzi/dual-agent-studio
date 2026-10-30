@@ -105,6 +105,10 @@ D:\project\dual-agent-studio\
 
 ## 四、自动化测试
 
+AGY 新运行默认在 15 分钟没有**可观察进展**时失败；启动宽限 2 分钟，收到原生终态后等待退出/管道结束最多 15 秒。原有调用截止时间和预算仍有效。驾驶舱显示最近有效活动、静默时长、已知等待边界和恢复记录；原生流无法证明的工具/模型/子代理状态显示“未知”，历史记录不补造遥测。
+
+只读审查满足来源、门禁、身份、预算与旧进程清理校验时，默认可自动整轮重审最多两次；失败记录保留，不重跑开发或未变化的通过测试。检查点只确认已验证的摘要回执，最终源码审核要求不变。可通过创建运行 API 的 `reviewLiveness` 参数配置阈值或关闭自动恢复。服务重启中的不确定恢复会保留现场并进入待处理状态。详细限制见 [失败恢复契约](docs/failure-recovery.md#agy-observable-activity-and-bounded-idle-recovery)。
+
 ```powershell
 pwsh -NoProfile -File ./tests/orchestrator.tests.ps1
 ```

@@ -23,6 +23,7 @@ function classifyProviderError(error) {
     if(/SOURCE_CHANGED/.test(message))return result('SOURCE_CHANGED');
     if(/REVIEW_CONFIG_CHANGED/.test(message))return result('CONFIG_CHANGED');
     if(/BUDGET_EXHAUSTED/.test(message))return result('BUDGET_EXHAUSTED');
+    for(const label of ['AUTH_REQUIRED','QUOTA_EXHAUSTED','RATE_LIMIT','PERMISSION_DENIED'])if(new RegExp('\\b'+label+'\\b').test(message))return result(label);
     if(/PERMISSION_DENIED|automatic approval (review )?reject|permission denied|operation not permitted|approval.{0,25}(denied|reject)/i.test(message))return result('PERMISSION_DENIED');
     if(/(?:AGY|CODEX)_(?:SESSION|CONVERSATION)|INVALID_(?:AGY_CONVERSATION_ID|SESSION_CONTINUATION)/.test(message))return result('NATIVE_BINDING');
     if(/PROVIDER_SANDBOX_FAILED|PROVIDER_UNAVAILABLE|READ_ONLY_CONFIG_FAILED/.test(message))return result('PROVIDER_STARTUP');

@@ -6,6 +6,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { reviewOutput } = require('./agy-review-output.js');
 const { CliDiagnostics } = require('./cli-diagnostics');
+const { Watchdog } = require('./review-liveness');
 const publicProof=require('./agy-public-proof');
 
 const DEFAULT_TIMEOUT_MS = 1800000;
@@ -87,6 +88,8 @@ async function invokeAgent(request, options = {}) {
     const schemaFile = path.join(directory, 'review-schema.json');
     const diagnostic = request.provider?.toLowerCase()==='antigravity' ? new CliDiagnostics({attemptId:options.attemptId||crypto.randomUUID(),file:options.diagnosticPath,onDiagnostic:options.onDiagnostic}) : null;
     const proofFile=diagnostic&&request.role==='review'?(options.publicProofPath||(options.diagnosticPath?options.diagnosticPath.replace(/\.diagnostic\.json$/,'')+'.public-result.json':directory+'.public-result.json')):null;
+    const watchdog=diagnostic&&options.reviewLiveness?new Watchdog(options.reviewLiveness,Date.now(),deadlineUnixMs):null;
+    let cleanupVerified=false;
     try {
         const transport = { ...request, timeoutMs, deadlineUnixMs };
         if(diagnostic)transport.diagnosticAttemptId=diagnostic.value.attemptId;
@@ -95,6 +98,7 @@ async function invokeAgent(request, options = {}) {
                 nativeExitCode:null,stdoutEof:false,stderrEof:false,nativeValidation:'PENDING',transportValidation:'PENDING',validation:'UNACCEPTED',accepted:false,startedAt:new Date().toISOString()});
             transport.publicProofPath=path.resolve(proofFile);
         }
+        if(watchdog)transport.postTerminalExitMs=watchdog.config.postTerminalExitSeconds*1000;
         if (request.provider?.toLowerCase() === 'antigravity' && request.role === 'review') {
             const contract = reviewOutput(request.reviewOutputKind);
             fs.writeFileSync(schemaFile, JSON.stringify(contract.schema), { encoding: 'utf8', flag: 'wx' });
@@ -105,8 +109,21 @@ async function invokeAgent(request, options = {}) {
         if (remainingMs < 1) throw new Error('EXECUTION_TIMEOUT');
         const result = await execute('pwsh', ['-NoProfile', '-File', path.join(__dirname, 'agent-bridge.ps1'),
             '-RequestPath', input, '-OutputPath', output], { ...options, timeoutMs: remainingMs, deadlineUnixMs, cwd: request.workspaceRoot,
-                onOutput:diagnostic?(text,stream)=>{if(stream==='stdout')diagnostic.feed(text);}:options.onOutput,publicDiagnostics:!!diagnostic });
-        if (result.code !== 0) throw new Error(`AGENT_EXECUTION_FAILED (${result.code}): ${result.stderr || result.stdout}`);
+                onOutput:diagnostic?(text,stream)=>{if(stream==='stdout')diagnostic.feed(text);}:options.onOutput,publicDiagnostics:!!diagnostic,
+                health:watchdog?()=>{
+                    watchdog.observe(diagnostic.value);const at=Date.now(),reason=watchdog.reason(at);
+                    // The inner pump enforces the native terminal window. Allow
+                    // only two seconds to report its exact job cleanup; never
+                    // extend the original absolute deadline.
+                    if(reason==='CLI_COMPLETION_EXIT_TIMEOUT'&&at<Math.min(deadlineUnixMs,watchdog.terminalAt+watchdog.config.postTerminalExitSeconds*1000+2000))return null;
+                    return reason;
+                }:options.health,
+                onFailure:diagnostic?reason=>diagnostic.finish('FAILED',reason):options.onFailure });
+        cleanupVerified=result.cleanupVerified&&(!diagnostic||diagnostic.value.cleanupComplete);
+        if (result.code !== 0) {
+            const code=diagnostic?/^(CLI_IDLE_TIMEOUT|CLI_COMPLETION_EXIT_TIMEOUT)\b/.exec(result.stderr.trim())?.[1]:null;
+            throw new Error(code||`AGENT_EXECUTION_FAILED (${result.code}): ${result.stderr || result.stdout}`);
+        }
         if (!fs.existsSync(output)) throw new Error('AGENT_OUTPUT_MISSING');
         const text = fs.readFileSync(output, 'utf8').trim();
         if (!text) throw new Error('AGENT_OUTPUT_EMPTY');
@@ -115,6 +132,8 @@ async function invokeAgent(request, options = {}) {
         return text;
     } catch(error) {
         if(proofFile&&fs.existsSync(proofFile))publicProof.outcome(proofFile,'FAILED',/^([A-Z][A-Z0-9_]+)/.exec(error.message)?.[1]);
+        error.cleanupVerified=error.cleanupVerified===true||cleanupVerified===true||!!(diagnostic?.value.cleanupComplete&&error.transportExited);
+        if(diagnostic){diagnostic.value.runnerCleanupComplete=error.cleanupVerified;}
         diagnostic?.finish('FAILED',/^([A-Z][A-Z0-9_]+)/.exec(error.message)?.[1]);
         throw error;
     } finally {

@@ -88,7 +88,11 @@ async function readinessFixture({workspace,sourcePaths,explicitPaths=[],root}) {
 }
 async function probe({workspace=process.env.STUDIO_JDBC_READONLY_WORKSPACE,self=true}={}) {
     assert(workspace,'STUDIO_JDBC_READONLY_WORKSPACE is required for the read-only packaging probe');
-    const reports=path.join(studio,'.studio/controller-reports');fs.mkdirSync(reports,{recursive:true});
+    const reportRoot=path.join(studio,'.studio/controller-reports');
+    const reports=process.env.STUDIO_READINESS_OUTPUT_DIR?path.resolve(process.env.STUDIO_READINESS_OUTPUT_DIR):reportRoot;
+    const reportRelative=path.relative(reportRoot,reports);
+    if(path.isAbsolute(reportRelative)||reportRelative==='..'||reportRelative.startsWith('..'+path.sep))throw Error('READINESS_REPORT_DIRECTORY_ESCAPE');
+    fs.mkdirSync(reports,{recursive:true});
     const provenanceFile=M.safeFile(fs.realpathSync(workspace),'.ai-workspace/.runtime/controller-reports/s4-request-timing-baseline.json');
     const provenanceBytes=fs.readFileSync(provenanceFile),provenance=JSON.parse(provenanceBytes.toString('utf8').replace(/^\uFEFF/,''));
     const sourcePaths=provenance.sourcePaths.map(e=>path.relative(workspace,e.path).replace(/\\/g,'/'));

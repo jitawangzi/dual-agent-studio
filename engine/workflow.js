@@ -16,6 +16,7 @@ const { classifyProviderError } = require('./provider-errors');
 const { reviewOutput } = require('./agy-review-output.js');
 const contexts = require('./review-contexts');
 const activity = require('./review-activity');
+const liveness = require('./review-liveness');
 
 const reviewSchema = `Return ONLY one JSON object, no preface or markdown. New issues omit IDs; the engine assigns them.
 {"verdict":"APPROVED|REJECTED|NEEDS_DECISION","summary":"string","scopeComplete":true,"acceptanceComplete":true,"coverage":["actual files/checks"],"issues":[],"verifications":[],"coverageDetails":[{"target":"file/check","status":"CHECKED","checks":"string","limitations":"string"}]}
@@ -125,6 +126,11 @@ class Workflow {
                 activity.interrupted(run);
                 changed = true;
             }
+            if(['PENDING','RESTARTING'].includes(run.idleRecovery?.state)){
+                run.idleRecovery={...run.idleRecovery,state:'INTERRUPTED',blockedBy:'SERVICE_RESTARTED: Verify old workers and use the explicit review recovery path.'};
+                if(!['STOPPED','APPROVED'].includes(run.status)){run.status='NEEDS_ATTENTION';run.error=run.idleRecovery.blockedBy;}
+                changed=true;
+            }
             if (recoverBudget(run)) changed = true;
             if (changed) this.save(run, 'interrupted');
         }
@@ -164,6 +170,8 @@ class Workflow {
             devReasoningEffort: String(config.devReasoningEffort || ''), reviewReasoningEffort: String(config.reviewReasoningEffort || ''),
             devSessionId: crypto.randomUUID(), reviewSessionId: crypto.randomUUID() };
         if(config.reviewContexts!==undefined){normalized.reviewContexts=contexts.options(config.reviewContexts);if(normalized.reviewProvider!=='antigravity')throw new Error('REVIEW_CONTEXT_PROVIDER_REQUIRED');}
+        if(config.reviewLiveness!==undefined&&normalized.reviewProvider!=='antigravity')throw new Error('REVIEW_LIVENESS_PROVIDER_REQUIRED');
+        if(normalized.reviewProvider==='antigravity')normalized.reviewLiveness=liveness.options(config.reviewLiveness);
         if (normalized.maxRounds < normalized.cleanRoundsRequired) throw new Error('MAX_ROUNDS_BELOW_CLEAN_ROUNDS');
         if (/^\s*(exit\s+0|true|echo\s+.*)\s*;?\s*$/i.test(normalized.verifyCommand)) throw new Error('REAL_TEST_COMMAND_REQUIRED');
         const supported = ['claude', 'copilot', 'codex', 'antigravity', 'aider', 'pi', 'cursor', 'mock'];
@@ -197,8 +205,28 @@ class Workflow {
 
                 if (run.continuation) await this.prepareContinuation(run, controller.signal);
                 startActiveTracking(run);
+                if(run.config.reviewLiveness&&!run.livenessDeadlineUnixMs)run.livenessDeadlineUnixMs=Date.now()+run.config.reviewLiveness.maxRunSeconds*1000;
                 this.save(run, 'started');
-                await this.drive(run, controller.signal);
+                for(;;){
+                    await this.drive(run, controller.signal);
+                    if(!liveness.eligible(run,controller.signal)){
+                        if(run.status==='FAILED'&&run.livenessDeadlineUnixMs&&Date.now()>=run.livenessDeadlineUnixMs){
+                            run.status='NEEDS_ATTENTION';run.error='REVIEW_LIVENESS_RUN_DEADLINE_EXHAUSTED';
+                            run.attention={reason:run.error,summary:'审核硬时间预算已用尽；保留全部失败证据，检查后通过控制器处理，不能延长或自动续跑。'};
+                            this.save(run,'review_liveness_deadline_exhausted');
+                        }
+                        if(run.idleRecovery?.state==='RESTARTING'){
+                            run.idleRecovery={...run.idleRecovery,state:run.reviewEpoch?.state==='COMPLETED'?'FINISHED':run.status,finishedAt:now()};this.save(run,'review_idle_recovery_finished');
+                        }
+                        break;
+                    }
+                    try{await require('./review-restart').automatic(this,run,controller.signal);}
+                    catch(error){
+                        run.status=controller.signal.aborted?'STOPPED':'NEEDS_ATTENTION';
+                        run.error=error.message;run.idleRecovery={...run.idleRecovery,state:controller.signal.aborted?'STOPPED':'BLOCKED',blockedBy:error.message};
+                        this.save(run,'review_idle_recovery_blocked');break;
+                    }
+                }
             } catch (err) {
                 // A rejected lease must never overwrite the record of its active owner.
                 if (!acquired) {
@@ -337,7 +365,9 @@ class Workflow {
         const configuredMs = boundedTimeout((run.config.timeoutSeconds ?? 1200) * 1000);
         const remainingMs = remainingActiveMilliseconds(run, nowMs);
         if (remainingMs !== null && remainingMs < 1) throw new Error('BUDGET_EXHAUSTED: MAX_ACTIVE_SECONDS_EXCEEDED');
-        return Math.min(configuredMs, remainingMs ?? Infinity);
+        const wallRemaining=run.livenessDeadlineUnixMs===undefined?Infinity:run.livenessDeadlineUnixMs-nowMs;
+        if(wallRemaining<1)throw new Error('REVIEW_LIVENESS_RUN_DEADLINE_EXHAUSTED');
+        return Math.min(configuredMs, remainingMs ?? Infinity,wallRemaining);
     }
     async call(run, role, prompt, signal, accept = value => value, recovery = {}) {
         if (signal.aborted) throw new Error('RUN_CANCELLED');
@@ -365,11 +395,13 @@ class Workflow {
                 let response;
                 const effectiveSignal = innerSignal || signal;
                 const at = Date.now();
+                if(role==='review'&&run.config.reviewLiveness&&!run.livenessDeadlineUnixMs){run.livenessDeadlineUnixMs=at+run.config.reviewLiveness.maxRunSeconds*1000;this.save(run,'review_liveness_deadline');}
                 const deadlineUnixMs = Math.min(at + this.executionTimeout(run, at), recovery.deadlineUnixMs ?? Infinity);
                 const timeoutMs = deadlineUnixMs - at;
                 if (timeoutMs < 1) throw new Error('EXECUTION_TIMEOUT: Original review part deadline exhausted.');
                 try { response = await this.agent(request, { signal: effectiveSignal, timeoutMs, deadlineUnixMs,
                     attemptId, diagnosticPath:artifact('diagnostic.json'), publicProofPath:proofPath,
+                    reviewLiveness:role==='review'?run.config.reviewLiveness:undefined,
                     onDiagnostic:value=>{
                         if(!effectiveSignal.aborted&&activity.update(run,attemptId,value))this.save(run,'review_activity');
                     },
@@ -377,7 +409,7 @@ class Workflow {
                         fs.appendFileSync(artifact('log.txt'), text);
                         this.emit('log', { time: now(), type: stream, message: text, runId: run.id });
                     }, onSpawn: proc => { run.activePid = proc.pid; this.save(run, 'process_started', { pid: proc.pid, invocation }); } });
-                } finally {
+                } catch(error){run.lastCallCleanupVerified=error.cleanupVerified===true;throw error;} finally {
                     if(recovery.context&&run.activePid){
                         let alive=true;try{process.kill(run.activePid,0);}catch(error){alive=error.code!=='ESRCH';}
                         if(alive)throw new Error('REVIEW_CONTEXT_PROCESS_STILL_RUNNING: Previous bridge cleanup is not proven; restart is blocked.');
