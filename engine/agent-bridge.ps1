@@ -7,6 +7,12 @@ $OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'agy-public-proof.ps1')
 try {
     $request = Get-Content -LiteralPath $RequestPath -Raw | ConvertFrom-Json -AsHashtable
+    if ($request['provider'] -eq 'codex' -and $request['diagnosticAttemptId']) {
+        if ($request.diagnosticAttemptId -notmatch '^[a-f0-9-]{36}$') { throw 'INVALID_DIAGNOSTIC_ATTEMPT' }
+        # Activate only for the actual native invocation, after capability/inventory
+        # probes. Probe exit/EOF must never masquerade as task completion.
+        $script:StudioCodexDiagnosticAttemptId=$request.diagnosticAttemptId
+    }
     if ($request['publicProofPath']) {
         $script:StudioAgyPublicProof = @{path=$request.publicProofPath;value=(Get-Content -Raw -LiteralPath $request.publicProofPath | ConvertFrom-Json -AsHashtable)}
         if ($script:StudioAgyPublicProof.value.attemptId -cne $request.diagnosticAttemptId -or $script:StudioAgyPublicProof.value.sessionId -cne [string]$request.sessionId) { throw 'PUBLIC_PROOF_BINDING_MISMATCH' }

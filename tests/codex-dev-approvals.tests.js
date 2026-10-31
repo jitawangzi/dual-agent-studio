@@ -40,6 +40,26 @@ if($a[0] -eq 'login'){exit 0}
 if($inventory){[Console]::Out.WriteLine('[{"name":"filesystem","enabled":true}]');exit 0}
 if($promptText -eq 'unsupported-config'){[Console]::Error.WriteLine('unsupported approvals_reviewer auto_review');exit 2}
 [Console]::Out.WriteLine((@{type='thread.started';thread_id=$id}|ConvertTo-Json -Compress))
+if($promptText -in @('live-progress','live-no-terminal','live-unknown')){
+    [Console]::Out.WriteLine('{"type":"turn.started"}')
+    [Console]::Out.WriteLine('{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"SECRET_COMMAND_TOKEN","status":"in_progress","aggregated_output":"SECRET_OUTPUT"}}')
+    [Console]::Out.Flush()
+    # Hold the real protocol pipe open while a public tool is executing. Its
+    # duplicate lifecycle updates must not manufacture meaningful progress.
+    for($n=0;$n -lt 6;$n++){
+        Start-Sleep -Milliseconds 1000
+        [Console]::Out.WriteLine('{"type":"item.updated","item":{"id":"item_1","type":"command_execution","status":"in_progress","aggregated_output":"SECRET_OUTPUT"}}')
+        [Console]::Out.Flush()
+    }
+    if($promptText -eq 'live-unknown'){
+        [Console]::Out.WriteLine('{"type":"item.updated","item":{"id":"item_1","type":"command_execution","status":"UNPROVEN","text":"SECRET_REASONING"}}')
+    }else{
+        [Console]::Out.WriteLine('{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"SECRET_COMMAND_TOKEN","status":"completed","exit_code":0,"aggregated_output":"SECRET_OUTPUT"}}')
+        [Console]::Out.WriteLine('{"type":"item.updated","item":{"id":"item_1","type":"command_execution","status":"in_progress"}}')
+    }
+    [Console]::Out.Flush()
+    Start-Sleep -Milliseconds 1200
+}
 if($promptText -eq 'native-error'){[Console]::Out.WriteLine('{"type":"error","message":"fixture native error"}')}
 if($promptText -eq 'denied'){
     [Console]::Out.WriteLine('{"type":"item.completed","item":{"type":"command_execution","command":"git fixture-protected-operation","status":"failed","exit_code":1,"aggregated_output":"automatic approval review rejected: policy denied"}}')
@@ -56,7 +76,8 @@ $answer=@{summary='Owned fake CLI only';needsDecision=$false;fixes=@()}|ConvertT
 $index=[Array]::IndexOf($a,'--output-last-message')
 [IO.File]::WriteAllText($a[$index+1],$answer)
 [Console]::Out.WriteLine((@{type='item.completed';item=@{type='agent_message';text=$answer}}|ConvertTo-Json -Depth 5 -Compress))
-[Console]::Out.WriteLine('{"type":"turn.completed"}')
+if($promptText -ne 'live-no-terminal'){[Console]::Out.WriteLine('{"type":"turn.completed"}')}
+if($promptText -eq 'terminal-tail-hold'){[Console]::Out.Flush();Start-Sleep -Seconds 16}
 if($promptText -eq 'nonzero'){[Console]::Error.WriteLine('fixture crash');exit 7}
 `;
     fs.writeFileSync(path.join(f.root,'codex.ps1'),script);
@@ -70,6 +91,14 @@ if($promptText -eq 'nonzero'){[Console]::Error.WriteLine('fixture crash');exit 7
     return {...f,request,calls,record,config,home,capability,execCalls:()=>calls().filter(c=>c.arguments[0]==='exec'&&!c.arguments.includes('--help'))};
 }
 const call=req=>invokeAgent(req,{timeoutMs:15000});
+test('Codex terminal telemetry waits for real exit and EOF under the original deadline without imposing the AGY 15-second tail window',async t=>{
+    const f=fixture(t),updates=[];let terminal,settled=false;const ready=new Promise(r=>terminal=r),started=Date.now();
+    const pending=invokeAgent({...f.request,prompt:'terminal-tail-hold'},{timeoutMs:25000,onDiagnostic:d=>{updates.push(d);if(d.terminalReceived)terminal(d);}}).finally(()=>settled=true);
+    const observed=await Promise.race([ready,pending.then(()=>{throw Error('Completion arrived without observable terminal');})]);
+    assert.equal(observed.status,'RUNNING');assert.equal(observed.phase,'WAITING_CLI_EXIT');assert.equal(observed.processExited,false);assert.equal(settled,false);
+    const answer=await pending;assert.equal(JSON.parse(answer).summary,'Owned fake CLI only');assert(Date.now()-started>=16000);
+    const last=updates.at(-1);assert.equal(last.status,'COMPLETED');assert(last.processExited&&last.stdoutEof&&last.stderrEof&&last.cleanupComplete);
+});
 test('Codex structured tool result above 1 MiB preserves final response, identity and approval policy',async t=>{
     const f=fixture(t),answer=await call({...f.request,prompt:'large-json'});
     assert.equal(JSON.parse(answer).summary,'Owned fake CLI only');
@@ -142,9 +171,46 @@ test('Codex dev capability probe shares the original absolute deadline and canno
     assert(Date.now()-started<7000);assert.equal(f.execCalls().length,0);assert.equal(fs.existsSync(f.record(f.request)),false);
 });
 
-for(const [prompt,error] of [['unsupported-config',/AGENT_EXECUTION_FAILED.*unsupported approvals_reviewer/s],['denied',/PROVIDER_PERMISSION_DENIED.*git fixture-protected-operation.*OPERATOR_ATTENTION/s],['native-error',/AGENT_EXECUTION_FAILED/],['nonzero',/AGENT_EXECUTION_FAILED.*fixture crash/s]])test(`Codex dev ${prompt} cannot accept successful-looking output or retry with broader permissions`,async t=>{
+for(const [prompt,error] of [['unsupported-config',/AGENT_EXECUTION_FAILED/],['denied',/PROVIDER_PERMISSION_DENIED/],['native-error',/AGENT_EXECUTION_FAILED/],['nonzero',/AGENT_EXECUTION_FAILED/]])test(`Codex dev ${prompt} cannot accept successful-looking output or retry with broader permissions`,async t=>{
     const f=fixture(t);await assert.rejects(call({...f.request,prompt}),error);
     assert.equal(f.execCalls().length,1);assertPolicy(f.execCalls()[0],{dev:true});
+});
+
+for(const prompt of ['live-progress','live-no-terminal','live-unknown'])test(`Codex ${prompt} reports actual public tool lifecycle before exit with redacted bounded telemetry`,async t=>{
+    const f=fixture(t),updates=[],output=[],diagnosticPath=path.join(f.root,'diagnostic.json');
+    const {Workflow}=require('../engine/workflow');
+    const roles=[];
+    const w=new Workflow(f.store,{snapshot:async()=>'source',command:async()=>{throw Error('TEST_MUST_NOT_RUN');},
+        agent:async(req,options)=>{roles.push(req.role);return invokeAgent({...f.request,...req,prompt},{...options,diagnosticPath,onOutput:(...args)=>output.push(args)});},
+        emit:(type,data)=>{if(type==='run_update'&&data.reviewActivity)updates.push(structuredClone(data.reviewActivity));}});
+    const run=w.create({workspaceRoot:f.workspace,taskPrompt:'owned lifecycle fixture',verifyCommand:'node --check app.js',devProvider:'codex',reviewProvider:'mock',controllerManagedReview:true});
+    w.launch(run);let observed;
+    for(let n=0;n<120;n++){
+        observed=f.store.read('runs',run.id);
+        if(observed.reviewActivity?.phase==='EXECUTING_TOOL')break;
+        if(!w.active)break;
+        await new Promise(r=>setTimeout(r,100));
+    }
+    assert.equal(observed.status,'RUNNING',observed.error);assert.equal(observed.reviewActivity.phase,'EXECUTING_TOOL');
+    assert.equal(observed.reviewActivity.terminalReceived,false);assert.equal(observed.reviewActivity.processExited,false,'capability probe exit must not mark actual task exited');
+    assert.equal(observed.reviewActivity.provider,'codex');assert.equal(observed.reviewActivity.role,'dev');
+    assert.match(require('../public/review-activity').describe(observed),/Codex.*开发.*执行工具/);
+    await w.active.promise;const saved=f.store.read('runs',run.id),journal=JSON.parse(fs.readFileSync(diagnosticPath));
+    assert.deepEqual(roles,['dev']);assert.equal(f.execCalls().length,1);
+    assert(journal.events.length<=128);assert(journal.events.some(e=>e.kind==='HEARTBEAT'));
+    const started=journal.events.find(e=>e.kind==='STEP'&&e.phase==='EXECUTING_TOOL');
+    assert(started);const middle=updates.filter(a=>a.phase==='EXECUTING_TOOL'&&a.lastTransportAt>started.at);
+    assert(middle.length>0);for(const a of middle)assert.equal(a.lastProgressAt,started.at,'duplicates and heartbeats are transport, not progress');
+    if(prompt==='live-no-terminal'){
+        assert.equal(saved.status,'FAILED');assert.match(saved.error,/PROVIDER_TERMINAL_MISSING/);assert.equal(journal.status,'FAILED');assert.equal(journal.terminalReceived,false);
+    }else{
+        assert.equal(saved.status,'NEEDS_ATTENTION',saved.error);assert.equal(saved.phase,'CONTROLLER_REVIEW_HANDOFF');assert.equal(journal.status,'COMPLETED');
+        assert(journal.terminalReceived&&journal.processExited&&journal.stdoutEof&&journal.stderrEof&&journal.cleanupComplete,JSON.stringify(journal));
+    }
+    if(prompt==='live-unknown')assert(journal.events.some(e=>e.kind==='STEP'&&e.phase==='UNKNOWN'&&!e.meaningful));
+    else assert(journal.events.some(e=>e.kind==='STEP'&&e.phase==='UNKNOWN'&&e.meaningful),'tool completion is new progress; late active duplicate does not regress it');
+    assert(!JSON.stringify({updates,journal,output}).includes('SECRET_'));
+    assert(!JSON.stringify({updates,journal,output}).includes('command_execution'));
 });
 
 test('Codex dev resume rejects a conflicting native thread without replacing the original binding',async t=>{

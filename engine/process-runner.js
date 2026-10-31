@@ -86,9 +86,10 @@ async function invokeAgent(request, options = {}) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-agent-'));
     const input = path.join(directory, 'input.json'), output = path.join(directory, 'output.txt');
     const schemaFile = path.join(directory, 'review-schema.json');
-    const diagnostic = request.provider?.toLowerCase()==='antigravity' ? new CliDiagnostics({attemptId:options.attemptId||crypto.randomUUID(),file:options.diagnosticPath,onDiagnostic:options.onDiagnostic}) : null;
-    const proofFile=diagnostic&&request.role==='review'?(options.publicProofPath||(options.diagnosticPath?options.diagnosticPath.replace(/\.diagnostic\.json$/,'')+'.public-result.json':directory+'.public-result.json')):null;
-    const watchdog=diagnostic&&options.reviewLiveness?new Watchdog(options.reviewLiveness,Date.now(),deadlineUnixMs):null;
+    const provider=request.provider?.toLowerCase();
+    const diagnostic = ['antigravity','codex'].includes(provider) ? new CliDiagnostics({attemptId:options.attemptId||crypto.randomUUID(),file:options.diagnosticPath,onDiagnostic:options.onDiagnostic}) : null;
+    const proofFile=provider==='antigravity'&&diagnostic&&request.role==='review'?(options.publicProofPath||(options.diagnosticPath?options.diagnosticPath.replace(/\.diagnostic\.json$/,'')+'.public-result.json':directory+'.public-result.json')):null;
+    const watchdog=provider==='antigravity'&&diagnostic&&options.reviewLiveness?new Watchdog(options.reviewLiveness,Date.now(),deadlineUnixMs):null;
     let cleanupVerified=false;
     try {
         const transport = { ...request, timeoutMs, deadlineUnixMs };

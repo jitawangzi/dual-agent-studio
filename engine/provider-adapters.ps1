@@ -145,6 +145,10 @@ function Invoke-AgentText {
             }
             'codex' {
                 $streamArguments.OutputProtocol = 'CodexJson'
+                $streamArguments.SuppressOutput = $true
+                . (Join-Path $PSScriptRoot 'codex-events.ps1')
+                $codexDiagnosticBox = @{value=$null}
+                $codexObserver = New-CodexPublicObserver -DiagnosticBox $codexDiagnosticBox
                 # Persist native identity as soon as it is emitted, even if the call later
                 # times out or is stopped before its final response can be accepted.
                 $codexIdentity = @{ id = $(if ($nativeSession) { [string]$nativeSession.id } else { $null }) }
@@ -153,12 +157,13 @@ function Invoke-AgentText {
                     param($line)
                     if ([string]::IsNullOrWhiteSpace($line)) { return }
                     try { $event = $line | ConvertFrom-Json -AsHashtable } catch { throw 'INVALID_CODEX_STREAM: Expected JSON events.' }
-                    if ($event -is [System.Collections.IDictionary] -and $event['type'] -eq 'thread.started' -and $event['thread_id']) {
+                    if ($event -is [System.Collections.IDictionary] -and $event['type'] -eq 'thread.started') {
                         if ($event['thread_id'] -isnot [string] -or [string]::IsNullOrWhiteSpace($event['thread_id'])) { throw 'CODEX_SESSION_BINDING_MISMATCH: Invalid native thread.' }
                         if ($codexIdentity.id -and $codexIdentity.id -cne $event['thread_id']) { throw 'CODEX_SESSION_BINDING_MISMATCH: Refusing another native thread.' }
                         $codexIdentity.id = $event['thread_id']
                         Write-MailboxState -MailboxPath $sessionFile -StateObj @{ id = $event['thread_id'] }
                     }
+                    $null = & $codexObserver $event
                 }.GetNewClosure()
                 $arguments = @('exec')
                 if ($nativeSession) { $arguments += @('resume', $nativeSession.id) }
@@ -238,6 +243,14 @@ function Invoke-AgentText {
             if ($timeoutIndex -lt 0 -or $timeoutIndex + 1 -ge $arguments.Count) { throw 'INVALID_AGY_ARGUMENTS: Missing print deadline.' }
             $arguments[$timeoutIndex + 1] = $remainingMs.ToString([Globalization.CultureInfo]::InvariantCulture) + 'ms'
         }
+        if ($providerName -eq 'codex' -and (Get-Variable StudioCodexDiagnosticAttemptId -Scope Script -ErrorAction SilentlyContinue)) {
+            $script:StudioCliDiagnostic=@{attemptId=$script:StudioCodexDiagnosticAttemptId;sequence=0;lastProgressUnixMs=0;
+                phase='UNKNOWN';terminalReceived=$false;processExited=$false;stdoutEof=$false;stderrEof=$false;cleanupComplete=$false;
+                # Telemetry must not introduce AGY's post-terminal timeout into
+                # Codex. The unchanged absolute invocation deadline still wins.
+                postTerminalExitMs=[Math]::Max(1,$DeadlineUnixMs-[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())}
+            $codexDiagnosticBox.value=$script:StudioCliDiagnostic
+        }
         $result = Invoke-CliWithTimeout -ExecutablePath $command.Source -Arguments $arguments -StdinText $stdin -WorkingDirectory $WorkspaceRoot -EnvironmentVariables $envMap -RoleName "$Role ($Provider)" -TimeoutMilliseconds $TimeoutMilliseconds -DeadlineUnixMs $DeadlineUnixMs @streamArguments
         # Check exit status BEFORE accepting even syntactically valid JSON.
         if ($result.ExitCode -ne 0) {
@@ -251,7 +264,8 @@ function Invoke-AgentText {
             $expectedThread = if ($nativeSession) { [string]$nativeSession.id } else { '' }
             $diagnostics = @(Confirm-CodexCompletion -Stdout $result.Stdout -Answer $answer -ExitCode $result.ExitCode -ExpectedThreadId $expectedThread)
             foreach ($diagnostic in $diagnostics) {
-                Write-Host ('PROVIDER_DEGRADED_DIAGNOSTIC ' + ($diagnostic | ConvertTo-Json -Depth 10 -Compress))
+                # Command strings, output and error prose may contain secrets.
+                Write-Host ('PROVIDER_DEGRADED_DIAGNOSTIC ' + (@{code=$diagnostic.code;state=$diagnostic.state;eventIndex=$diagnostic.eventIndex} | ConvertTo-Json -Compress))
             }
         }
         if ($providerName -eq 'claude' -and $SessionId) { Write-MailboxState -MailboxPath $sessionFile -StateObj @{ id = $SessionId } }

@@ -14,8 +14,9 @@ async function main(){
     const report=path.resolve(process.env.STUDIO_LIVENESS_OUTPUT||'.studio/controller-reports/agy-liveness');fs.mkdirSync(report,{recursive:true});
     process.env.STUDIO_DATA_DIR=path.join(root,'store');
     const store=new RunStore(process.env.STUDIO_DATA_DIR),w=new Workflow(store);
+    const codex=process.env.STUDIO_ACTIVITY_PROVIDER==='codex';
     const run=w.create({workspaceRoot:workspace,mode:'audit',taskPrompt:'Owned UI fixture; no real provider or test gate',verifyCommand:'node --check app.js',reviewProvider:'mock',devProvider:'mock'});
-    const attemptId=beginAttempt(run,{stepId:'fixture',role:'review',provider:'mock'}),at=Date.now();
+    const attemptId=beginAttempt(run,{stepId:'fixture',role:codex?'dev':'review',provider:codex?'codex':'mock'}),at=Date.now();
     update(run,attemptId,{attemptId,sequence:5,status:'FAILED',phase:'WAITING_CLI_EXIT',startedAt:new Date(at-120000).toISOString(),lastProgressAt:new Date(at-60000).toISOString(),finishedAt:new Date(at).toISOString(),terminalReceived:true,cleanupComplete:true});
     finishAttempt(run,attemptId,{status:'TIMED_OUT',errorCode:'CLI_COMPLETION_EXIT_TIMEOUT'});run.status='FAILED';run.phase='REVIEW';run.error='CLI_COMPLETION_EXIT_TIMEOUT';
     run.idleRecovery={state:'BLOCKED',cause:'CLI_COMPLETION_EXIT_TIMEOUT <img src=x onerror=alert(1)>'};store.save('runs',run);
@@ -32,6 +33,7 @@ async function main(){
         for(let n=0;n<100;n++){if(await evaluate("typeof renderRun==='function' && !!window.ReviewActivityUI"))break;await new Promise(r=>setTimeout(r,100));}
         const evidence=await evaluate(`(async()=>{const response=await fetch('/api/runs/${run.id}');const run=await response.json();renderRun(run);const box=document.getElementById('runActivity');return {apiStatus:response.status,activity:run.reviewActivity,text:box.textContent,childImages:box.querySelectorAll('img').length,scriptLoaded:!!window.ReviewActivityUI};})()`);
         assert.equal(evidence.apiStatus,200);assert.match(evidence.text,/等待 CLI/);assert.match(evidence.text,/60 秒/);assert.equal(evidence.childImages,0);assert(evidence.text.includes('<img'));
+        if(codex)assert.match(evidence.text,/Codex.*开发/);
         const legacy=await evaluate("renderRun({...window.reviewActivityRecord,reviewActivity:null});document.getElementById('runActivity').textContent");assert.match(legacy,/历史记录无可用遥测/);
         await evaluate(`(async()=>{renderRun(await (await fetch('/api/runs/${run.id}')).json());})()`);
         const png=await send('Page.captureScreenshot',{format:'png'},sessionId);fs.writeFileSync(path.join(report,'ui-acceptance.png'),Buffer.from(png.data,'base64'));
