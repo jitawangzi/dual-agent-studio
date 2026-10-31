@@ -1,0 +1,213 @@
+{
+  "runId": "824bcd52-5fc2-44ab-a77b-e0c562377e75",
+  "acceptedParts": 60,
+  "epochCallsUsed": 78,
+  "recovery": {
+    "identity": "fe498dc5858737c7bbc3770132f8ddd60c90e11217f3d1ce0c7636946641844a",
+    "partId": "part-61",
+    "binding": "2a9bee9ae9651bf21985db58bc29ca2ea25ddf52da47d693c466a6895f6199a3",
+    "deadlineUnixMs": 1793441780707,
+    "correctionsUsed": 1,
+    "failures": [
+      {
+        "attemptId": "95de4020-c521-4867-b0e9-13157641253b",
+        "error": "MATERIAL_PART_COVERAGE_MISSING",
+        "responseArtifact": "1-review-9713cc7f-72e8-4113-a541-afa535c1e1c9.response.txt",
+        "promptArtifact": "1-review-9713cc7f-72e8-4113-a541-afa535c1e1c9.prompt.txt",
+        "at": "2026-10-31T08:19:49.518Z"
+      },
+      {
+        "attemptId": "b381af63-07c8-4014-a1ae-d8ea925509dd",
+        "error": "MATERIAL_PART_COVERAGE_MISSING",
+        "responseArtifact": "1-review-271c5cd9-b514-4c2a-bb01-c400002d8d7a.response.txt",
+        "promptArtifact": "1-review-271c5cd9-b514-4c2a-bb01-c400002d8d7a.prompt.txt",
+        "at": "2026-10-31T08:22:50.146Z"
+      }
+    ],
+    "state": "EXHAUSTED"
+  },
+  "context": {
+    "generation": 16,
+    "sessionId": "2d8746d4-bda8-4c01-981b-10a97ed6be68",
+    "nativeId": "c3374c1d-6897-478a-975e-84cd547ec085",
+    "parts": [],
+    "attestation": false,
+    "createdAt": "2026-10-31T08:16:22.744Z",
+    "capsule": {
+      "artifact": "review-checkpoint-a230133e-fb03-47d4-b020-613e7dd87820-16.json",
+      "digest": "8f9ad76dcbd35a53dd28a9ce81ccd60c16c54c94ff932f351f49bbe839e1de90"
+    },
+    "maintenance": {
+      "phase": "checkpoint",
+      "deadlineUnixMs": 1793441782771,
+      "correctionsUsed": 0,
+      "failures": [],
+      "state": "COMPLETED"
+    },
+    "checkpoint": {
+      "attemptId": "794de0ca-be84-4da6-bbda-4aa7c151849c",
+      "sessionId": "2d8746d4-bda8-4c01-981b-10a97ed6be68",
+      "nativeId": "c3374c1d-6897-478a-975e-84cd547ec085",
+      "generation": 16,
+      "promptArtifact": "1-review-e59bde5f-e864-4d84-b02e-bfaffb41f52e.prompt.txt",
+      "artifact": "1-review-e59bde5f-e864-4d84-b02e-bfaffb41f52e.response.txt",
+      "digest": "e9c1f745e831bbb7dfe368c645953e1225f6e64f08a83a8a8032b9f208e86457"
+    }
+  },
+  "attempts": [
+    {
+      "id": "794de0ca-be84-4da6-bbda-4aa7c151849c",
+      "stepId": "round-1:REVIEW",
+      "role": "review",
+      "phase": "REVIEW",
+      "childId": null,
+      "provider": "antigravity",
+      "model": "gemini-3.8-flash-high",
+      "reasoningEffort": "high",
+      "sessionId": "2d8746d4-bda8-4c01-981b-10a97ed6be68",
+      "billable": true,
+      "status": "COMPLETED",
+      "startedAt": "2026-10-31T08:16:24.893Z",
+      "respondedAt": "2026-10-31T08:18:29.144Z",
+      "finishedAt": "2026-10-31T08:18:31.268Z",
+      "durationMs": 126375,
+      "errorCode": null,
+      "usage": {
+        "inputTokens": null,
+        "outputTokens": null,
+        "cost": null,
+        "currency": null,
+        "source": "UNKNOWN"
+      },
+      "promptArtifact": "1-review-e59bde5f-e864-4d84-b02e-bfaffb41f52e.prompt.txt",
+      "responseArtifact": "1-review-e59bde5f-e864-4d84-b02e-bfaffb41f52e.response.txt"
+    },
+    {
+      "id": "95de4020-c521-4867-b0e9-13157641253b",
+      "stepId": "round-1:REVIEW",
+      "role": "review",
+      "phase": "REVIEW",
+      "childId": null,
+      "provider": "antigravity",
+      "model": "gemini-3.8-flash-high",
+      "reasoningEffort": "high",
+      "sessionId": "2d8746d4-bda8-4c01-981b-10a97ed6be68",
+      "billable": true,
+      "status": "INVALID_RESPONSE",
+      "startedAt": "2026-10-31T08:18:33.343Z",
+      "respondedAt": "2026-10-31T08:19:47.407Z",
+      "finishedAt": "2026-10-31T08:19:49.510Z",
+      "durationMs": 76167,
+      "errorCode": "INVALID_RESPONSE",
+      "usage": {
+        "inputTokens": null,
+        "outputTokens": null,
+        "cost": null,
+        "currency": null,
+        "source": "UNKNOWN"
+      },
+      "promptArtifact": "1-review-9713cc7f-72e8-4113-a541-afa535c1e1c9.prompt.txt",
+      "responseArtifact": "1-review-9713cc7f-72e8-4113-a541-afa535c1e1c9.response.txt",
+      "failure": {
+        "code": "OUTPUT_FORMAT",
+        "retryable": false,
+        "retryAfterSeconds": null,
+        "message": "MATERIAL_PART_COVERAGE_MISSING",
+        "attemptId": "95de4020-c521-4867-b0e9-13157641253b",
+        "phase": "REVIEW",
+        "role": "review",
+        "at": "2026-10-31T08:19:49.510Z",
+        "responseArtifact": "1-review-9713cc7f-72e8-4113-a541-afa535c1e1c9.response.txt",
+        "promptArtifact": "1-review-9713cc7f-72e8-4113-a541-afa535c1e1c9.prompt.txt",
+        "action": "VALIDATE_OUTPUT_OR_OPERATOR_ATTENTION"
+      }
+    },
+    {
+      "id": "b381af63-07c8-4014-a1ae-d8ea925509dd",
+      "stepId": "round-1:REVIEW",
+      "role": "review",
+      "phase": "REVIEW",
+      "childId": null,
+      "provider": "antigravity",
+      "model": "gemini-3.8-flash-high",
+      "reasoningEffort": "high",
+      "sessionId": "2d8746d4-bda8-4c01-981b-10a97ed6be68",
+      "billable": true,
+      "status": "INVALID_RESPONSE",
+      "startedAt": "2026-10-31T08:19:55.689Z",
+      "respondedAt": "2026-10-31T08:22:48.037Z",
+      "finishedAt": "2026-10-31T08:22:50.138Z",
+      "durationMs": 174449,
+      "errorCode": "INVALID_RESPONSE",
+      "usage": {
+        "inputTokens": null,
+        "outputTokens": null,
+        "cost": null,
+        "currency": null,
+        "source": "UNKNOWN"
+      },
+      "promptArtifact": "1-review-271c5cd9-b514-4c2a-bb01-c400002d8d7a.prompt.txt",
+      "responseArtifact": "1-review-271c5cd9-b514-4c2a-bb01-c400002d8d7a.response.txt",
+      "failure": {
+        "code": "OUTPUT_FORMAT",
+        "retryable": false,
+        "retryAfterSeconds": null,
+        "message": "MATERIAL_PART_COVERAGE_MISSING",
+        "attemptId": "b381af63-07c8-4014-a1ae-d8ea925509dd",
+        "phase": "REVIEW",
+        "role": "review",
+        "at": "2026-10-31T08:22:50.138Z",
+        "responseArtifact": "1-review-271c5cd9-b514-4c2a-bb01-c400002d8d7a.response.txt",
+        "promptArtifact": "1-review-271c5cd9-b514-4c2a-bb01-c400002d8d7a.prompt.txt",
+        "action": "VALIDATE_OUTPUT_OR_OPERATOR_ATTENTION"
+      }
+    }
+  ],
+  "artifacts": [
+    {
+      "fixture": "checkpoint.prompt.txt",
+      "original": ".studio/runs/824bcd52-5fc2-44ab-a77b-e0c562377e75/1-review-e59bde5f-e864-4d84-b02e-bfaffb41f52e.prompt.txt",
+      "sha256": "d1cfb3db960a3b717d83e08166ca70e4ce810c9dbefc0dd743114ca4344d8bbd"
+    },
+    {
+      "fixture": "checkpoint.response.txt",
+      "original": ".studio/runs/824bcd52-5fc2-44ab-a77b-e0c562377e75/1-review-e59bde5f-e864-4d84-b02e-bfaffb41f52e.response.txt",
+      "sha256": "e9c1f745e831bbb7dfe368c645953e1225f6e64f08a83a8a8032b9f208e86457"
+    },
+    {
+      "fixture": "checkpoint.public-result.json",
+      "original": ".studio/runs/824bcd52-5fc2-44ab-a77b-e0c562377e75/1-review-e59bde5f-e864-4d84-b02e-bfaffb41f52e.public-result.json",
+      "sha256": "68a5d4cb69935861d547d8504326b817f71eacd4360899e17b351a8301293611"
+    },
+    {
+      "fixture": "source-original.prompt.txt",
+      "original": ".studio/runs/824bcd52-5fc2-44ab-a77b-e0c562377e75/1-review-9713cc7f-72e8-4113-a541-afa535c1e1c9.prompt.txt",
+      "sha256": "89a4d213ffae4b9dbf643ab14281cc5ee8f36ff2d89d93409afd360519ce424b"
+    },
+    {
+      "fixture": "source-original.response.txt",
+      "original": ".studio/runs/824bcd52-5fc2-44ab-a77b-e0c562377e75/1-review-9713cc7f-72e8-4113-a541-afa535c1e1c9.response.txt",
+      "sha256": "e9c1f745e831bbb7dfe368c645953e1225f6e64f08a83a8a8032b9f208e86457"
+    },
+    {
+      "fixture": "source-original.public-result.json",
+      "original": ".studio/runs/824bcd52-5fc2-44ab-a77b-e0c562377e75/1-review-9713cc7f-72e8-4113-a541-afa535c1e1c9.public-result.json",
+      "sha256": "5d77f89e93de60f63fd1ab45192059384089c6b0d0e204dad7a072dccb6e3809"
+    },
+    {
+      "fixture": "source-correction.prompt.txt",
+      "original": ".studio/runs/824bcd52-5fc2-44ab-a77b-e0c562377e75/1-review-271c5cd9-b514-4c2a-bb01-c400002d8d7a.prompt.txt",
+      "sha256": "e19908636c1cc84df597ebac258dd9a39242fb0218ccc9231a1f36a99f6b03b7"
+    },
+    {
+      "fixture": "source-correction.response.txt",
+      "original": ".studio/runs/824bcd52-5fc2-44ab-a77b-e0c562377e75/1-review-271c5cd9-b514-4c2a-bb01-c400002d8d7a.response.txt",
+      "sha256": "e9c1f745e831bbb7dfe368c645953e1225f6e64f08a83a8a8032b9f208e86457"
+    },
+    {
+      "fixture": "source-correction.public-result.json",
+      "original": ".studio/runs/824bcd52-5fc2-44ab-a77b-e0c562377e75/1-review-271c5cd9-b514-4c2a-bb01-c400002d8d7a.public-result.json",
+      "sha256": "f8f6420eca2495fe914a421124882af8652140ba3325c8c285189998e7d6c859"
+    }
+  ]
+}

@@ -221,8 +221,10 @@ test('DEV-start manifest separates pre-existing dirty work; actual changed/untra
     const run=await finish(e,create(e,f)); assert.equal(run.status,'APPROVED',run.error);
     assert.equal(request.provider,'antigravity'); assert.equal(request.model,'gemini-3.8-flash-high'); assert.equal(request.reasoningEffort,'high');
     assert.notEqual(request.sessionId,run.devSessionId);
-    assert(request.prompt.startsWith('Return ONLY one JSON object'));
-    assert(request.prompt.endsWith('missing source/test evidence.'));
+    assert(request.prompt.startsWith('STUDIO_REVIEW_PHASE SOURCE\n'));
+    assert(request.prompt.includes('\nReturn ONLY one JSON object'));
+    assert(request.prompt.includes('missing source/test evidence.'));
+    assert(request.prompt.endsWith('No edits or test execution.\n'));
     const material=artifact(f,run), actual=rows(request.prompt);
     assert.equal(material.manifest.selectionMode,'DEV_BASELINE_CHANGES');
     assert(!material.manifest.changedFiles.includes('other.js')); assert(!material.manifest.changedFiles.includes('preexisting-untracked.js'));

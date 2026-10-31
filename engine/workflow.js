@@ -540,6 +540,7 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
             let evidenceFloors=[];
             const accept=text=>{
                 const raw=parseObject(text);
+                require('./review-phase-contract').assertSourceReport(raw);
                 const missing=missingSourceEndLines(raw,run.testGate,snapshot);
                 assertSourceEvidenceFloor(raw,evidenceFloors);
                 const floor=missing.length||evidenceFloors.length?sourceEvidenceFloor(raw):null;

@@ -1,11 +1,13 @@
 'use strict';
 const { hash } = require('./run-store');
+const phaseContract = require('./review-phase-contract');
 const DEFAULT_MAX_PARTS = 32;
 const MAX_PARTS = 128;
 
 // Finite multipart transport. A chunk never truncates a line, and consecutive
 // strings encode consecutive original lines, including blank and final lines.
 function packageSources(manifest, sources, base, end, config) {
+    manifest.phaseContractVersion=phaseContract.VERSION;
     const maxParts = config.maxParts ?? DEFAULT_MAX_PARTS;
     if(!Number.isInteger(maxParts)||maxParts<1||maxParts>MAX_PARTS)throw new Error('INVALID_MATERIAL_LIMIT');
     // Keep the historical two-digit envelope for default packages. Explicit
@@ -28,9 +30,9 @@ function packageSources(manifest, sources, base, end, config) {
             const f=index.get(p);return {path:p,role:f.role,sha256:f.sha256,beforeSha256:f.beforeSha256,size:f.size};
         });
         const protocol=`\nMATERIAL_PART ${JSON.stringify(receipt)}\nPart ${partIndex+1}/${count}. Review every supplied source and metadata chunk in the same independent reviewer session, including interactions across parts. scopeComplete describes this part only. All exact receipts must pass before task approval. Frontier records may arrive in later parts; they describe NOT_SUPPLIED dependencies, never proven semantics. If specific context is necessary, return scopeComplete:false, a non-APPROVED verdict and supplementalPaths:[{path:theExactWorkspaceRelativePath,reason:whyNeeded}]. Report every finding; uncertainty stays UNRESOLVED. Return materialPart equal to this receipt with exactly the chunk IDs checked.\n`;
-        return base+protocol+prefix+'PART_INVENTORY_DATA '+JSON.stringify(inventory)+'\n'+
+        return phaseContract.sourceRequest(base+protocol+prefix+'PART_INVENTORY_DATA '+JSON.stringify(inventory)+'\n'+
             group.map(c=>c.kind+' '+JSON.stringify(c)+'\n').join('')+'\nEND_STUDIO_SOURCE_DATA\n'+end+
-            (count>1?'\nRequired additional JSON field: "materialPart": '+JSON.stringify(receipt)+'. Return strict JSON only.':'');
+            (count>1?'\nRequired additional JSON field: "materialPart": '+JSON.stringify(receipt)+'. Return strict JSON only.':''),receipt);
     }
     // Reserve a single-record envelope. Group sizing below measures the exact
     // final prompt, including receipt and JSON escaping. No global frontier
@@ -93,6 +95,7 @@ function packageSources(manifest, sources, base, end, config) {
 }
 
 function validateReceipt(report, manifest, part) {
+    phaseContract.assertSourceReport(report);
     const receipt=report.materialPart;
     if (!receipt || receipt.packageId!==manifest.id || receipt.partId!==part.id || !Array.isArray(receipt.coverage) ||
         JSON.stringify([...receipt.coverage].sort())!==JSON.stringify([...part.coverage].sort())) throw new Error('MATERIAL_PART_COVERAGE_MISSING');
