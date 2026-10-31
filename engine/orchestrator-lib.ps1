@@ -164,9 +164,10 @@ function Invoke-CliWithTimeout {
             if ($stdoutTask -and $stdoutTask.IsFaulted) { $stdoutTask.GetAwaiter().GetResult() }
             if ($stderrTask.IsFaulted) { $stderrTask.GetAwaiter().GetResult() }
             $outputComplete = $stdoutReader.Eof -and -not $stdoutReader.HasLines
+            $stderrComplete = $stderrReader.Eof
             $newEof = $false
             $pv=Get-Variable StudioAgyPublicProof -Scope Script -ErrorAction SilentlyContinue
-            foreach ($boundary in @(@('stdoutEof', $outputComplete), @('stderrEof', $stderrReader.Eof))) {
+            foreach ($boundary in @(@('stdoutEof', $outputComplete), @('stderrEof', $stderrComplete))) {
                 if ($boundary[1]) {
                     if ($diagnostic -and -not $diagnostic[$boundary[0]]) { $diagnostic[$boundary[0]]=$true; $newEof=$true }
                     if ($pv -and $pv.Value -and -not $pv.Value.value[$boundary[0]]) { $pv.Value.value[$boundary[0]]=$true; Save-AgyPublicProof $pv.Value }
@@ -182,7 +183,9 @@ function Invoke-CliWithTimeout {
             }
             # Child exit is insufficient: finish input and drain callbacks and
             # stderr to EOF within the SAME absolute execution deadline.
-            if ($process.HasExited -and $stdinClosed -and $outputComplete -and $stderrReader.Eof) { break }
+            # Use the same EOF observation that was published above. A fresh
+            # read here could exit just before publishing stderr's final EOF.
+            if ($process.HasExited -and $stdinClosed -and $outputComplete -and $stderrComplete) { break }
             $remainingMs = [Math]::Min($DeadlineUnixMs, $(if ($stdinClosed) { $DeadlineUnixMs } else { $inputDeadline })) - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             if ($remainingMs -gt 0 -and -not $stdoutReader.HasLines -and
                 -not ($stdoutTask.IsCompleted -and -not $stdoutReader.Eof) -and -not ($stderrTask.IsCompleted -and -not $stderrReader.Eof)) {

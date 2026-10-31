@@ -5,11 +5,39 @@ const {createFixture}=require('./helpers/studio-fixture');
 const {execute}=require('../engine/process-runner');
 const {CliDiagnostics}=require('../engine/cli-diagnostics');
 const q=s=>"'"+s.replace(/'/g,"''")+"'";
-async function fixture(t,body,{budget=6000,terminalMs=200,callback,powershell=false}={}) {
+async function fixture(t,body,{budget=6000,terminalMs=200,callback,powershell=false,eofRace=false}={}) {
     const f=createFixture(t),script=path.join(f.root,'invoke.ps1'),child=path.join(f.root,powershell?'child.ps1':'child.cjs'),result=path.join(f.root,'result.json');
     const id=crypto.randomUUID();fs.writeFileSync(child,typeof body==='function'?body(f):body);
     if(typeof callback==='function')callback=callback(f);
+    let readerPrelude='';
+    if(eofRace){
+        // Retain real OS pipes and reader tasks, but schedule stderr's EOF
+        // observation between the pump's publication and completion checks.
+        const reader=fs.readFileSync(path.join(__dirname,'../engine/cli-pipe-reader.cs'),'utf8').replace(/CliPipeReader/g,'RealCliPipeReader');
+        const wrapper=`
+namespace DualAgentStudio {
+ public sealed class CliPipeReader {
+  readonly RealCliPipeReader inner; readonly bool stderr; bool held; static bool stdoutReady;
+  public CliPipeReader(System.IO.StreamReader r,bool lines,bool codex,System.Threading.CancellationToken token){inner=new RealCliPipeReader(r,lines,codex,token);stderr=!lines;}
+  public System.Threading.Tasks.Task Completion {get{return inner.Completion;}}
+  public bool HasLines {get{return inner.HasLines;}}
+  public string Text {get{return inner.Text;}}
+  public bool Eof {get{
+   if(!stderr){bool done=inner.Eof;stdoutReady|=done&&!inner.HasLines;return done;}
+   if(!stdoutReady)return false;
+   if(!held){inner.Completion.GetAwaiter().GetResult();held=true;return false;}
+   return inner.Eof;
+  }}
+  public bool TryReadLine(out string line){return inner.TryReadLine(out line);}
+  public static void ObserveCompletion(System.Threading.Tasks.Task t){RealCliPipeReader.ObserveCompletion(t);}
+  public void ReleaseWhenComplete(){inner.ReleaseWhenComplete();}
+ }
+}`;
+        const readerFile=path.join(f.root,'scheduled-reader.cs');fs.writeFileSync(readerFile,reader+wrapper);
+        readerPrelude=`Add-Type -Path ${q(readerFile)}`;
+    }
     fs.writeFileSync(script,`
+${readerPrelude}
 . ${q(path.resolve(__dirname,'../engine/orchestrator-lib.ps1'))}
 . ${q(path.resolve(__dirname,'../engine/agy-session.ps1'))}
 $script:StudioCliDiagnostic=@{attemptId='${id}';sequence=0;lastProgressUnixMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();phase='UNKNOWN';terminalReceived=$false;processExited=$false;stdoutEof=$false;stderrEof=$false;cleanupComplete=$false;postTerminalExitMs=${terminalMs}}
@@ -24,6 +52,11 @@ try {$r=Invoke-CliWithTimeout -ExecutablePath ${q(powershell?'pwsh':process.exec
 }
 const init=JSON.stringify({event:'init',conversation_id:'986b43b9-3e2c-45e1-af47-2b4f76ee92a4'});
 const terminal=JSON.stringify({event:'result',result:{status:'SUCCESS',response:'safe'}});
+test('EOF becoming visible between publication and completion cannot leave successful stderr diagnostics false',async t=>{
+    const r=await fixture(t,`console.log(${JSON.stringify(init)});console.log(${JSON.stringify(terminal)});`,{eofRace:true});
+    assert.equal(r.failure,'');assert.equal(r.result.ExitCode,0);
+    for(const field of ['terminalReceived','processExited','stdoutEof','stderrEof','cleanupComplete'])assert.equal(r.journal.value[field],true,field);
+});
 test('native terminal callback may wait for independently drained shutdown pipes and normal exit',async t=>{
     const r=await fixture(t,f=>`
 const fs=require('fs'),path=require('path'),{once}=require('events');
