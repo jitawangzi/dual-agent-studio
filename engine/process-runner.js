@@ -94,6 +94,8 @@ async function invokeAgent(request, options = {}) {
     try {
         const transport = { ...request, timeoutMs, deadlineUnixMs };
         if(diagnostic)transport.diagnosticAttemptId=diagnostic.value.attemptId;
+        // Full failed commands belong in a separate artifact, never public activity.
+        if(provider==='codex'&&options.diagnosticPath)transport.commandDiagnosticsPath=path.resolve(options.diagnosticPath+'.command-errors.json');
         if(proofFile){
             publicProof.write(proofFile,{version:1,attemptId:diagnostic.value.attemptId,sessionId:request.sessionId||'',nativeUUID:null,initCount:0,terminalCount:0,init:null,result:null,
                 nativeExitCode:null,stdoutEof:false,stderrEof:false,nativeValidation:'PENDING',transportValidation:'PENDING',validation:'UNACCEPTED',accepted:false,startedAt:new Date().toISOString()});

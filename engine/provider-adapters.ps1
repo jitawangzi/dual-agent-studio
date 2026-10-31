@@ -152,11 +152,27 @@ function Invoke-AgentText {
                 # Persist native identity as soon as it is emitted, even if the call later
                 # times out or is stopped before its final response can be accepted.
                 $codexIdentity = @{ id = $(if ($nativeSession) { [string]$nativeSession.id } else { $null }) }
+                $codexFailureLog = @{index=0;commands=@();path=$null}
+                # GetNewClosure creates a dynamic module; capture helper bodies
+                # explicitly instead of relying on the caller's function scope.
+                $codexPermissionClassifier=${function:Get-CodexPermissionEvidence}
+                $codexFailureFactory=${function:New-CodexCommandFailure}
+                $codexFailureSaver=${function:Save-CodexCommandFailures}
+                if (Get-Variable StudioCodexCommandDiagnosticsPath -Scope Script -ErrorAction SilentlyContinue) { $codexFailureLog.path=$script:StudioCodexCommandDiagnosticsPath }
                 if ($nativeSession -and [string]::IsNullOrWhiteSpace($codexIdentity.id)) { throw 'CODEX_SESSION_BINDING_MISMATCH: Invalid saved native thread.' }
                 $streamArguments.OnStdoutLine = {
                     param($line)
                     if ([string]::IsNullOrWhiteSpace($line)) { return }
                     try { $event = $line | ConvertFrom-Json -AsHashtable } catch { throw 'INVALID_CODEX_STREAM: Expected JSON events.' }
+                    $codexFailureLog.index++
+                    # Retain failed commands before native exit/EOF validation;
+                    # a crash or missing terminal must not erase earlier evidence.
+                    $item=$event['item']
+                    if ($event['type'] -eq 'item.completed' -and $item -is [Collections.IDictionary] -and $item['type'] -eq 'command_execution' -and
+                        ($item['status'] -eq 'failed' -or ($null -ne $item['exit_code'] -and $item['exit_code'] -ne 0))) {
+                        $codexFailureLog.commands += & $codexFailureFactory -Item $item -EventIndex $codexFailureLog.index -PermissionEvidence (& $codexPermissionClassifier -Item $item)
+                        & $codexFailureSaver -Path $codexFailureLog.path -Commands $codexFailureLog.commands
+                    }
                     if ($event -is [System.Collections.IDictionary] -and $event['type'] -eq 'thread.started') {
                         if ($event['thread_id'] -isnot [string] -or [string]::IsNullOrWhiteSpace($event['thread_id'])) { throw 'CODEX_SESSION_BINDING_MISMATCH: Invalid native thread.' }
                         if ($codexIdentity.id -and $codexIdentity.id -cne $event['thread_id']) { throw 'CODEX_SESSION_BINDING_MISMATCH: Refusing another native thread.' }
@@ -262,7 +278,9 @@ function Invoke-AgentText {
             $answer = [IO.File]::ReadAllText($lastMessageFile).Trim()
             . (Join-Path $PSScriptRoot 'codex-events.ps1')
             $expectedThread = if ($nativeSession) { [string]$nativeSession.id } else { '' }
-            $diagnostics = @(Confirm-CodexCompletion -Stdout $result.Stdout -Answer $answer -ExitCode $result.ExitCode -ExpectedThreadId $expectedThread)
+            $commandDiagnostics = @{}
+            if (Get-Variable StudioCodexCommandDiagnosticsPath -Scope Script -ErrorAction SilentlyContinue) { $commandDiagnostics.CommandDiagnosticsPath = $script:StudioCodexCommandDiagnosticsPath }
+            $diagnostics = @(Confirm-CodexCompletion -Stdout $result.Stdout -Answer $answer -ExitCode $result.ExitCode -ExpectedThreadId $expectedThread @commandDiagnostics)
             foreach ($diagnostic in $diagnostics) {
                 # Command strings, output and error prose may contain secrets.
                 Write-Host ('PROVIDER_DEGRADED_DIAGNOSTIC ' + (@{code=$diagnostic.code;state=$diagnostic.state;eventIndex=$diagnostic.eventIndex} | ConvertTo-Json -Compress))

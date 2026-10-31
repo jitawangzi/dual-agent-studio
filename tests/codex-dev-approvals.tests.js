@@ -61,6 +61,14 @@ if($promptText -in @('live-progress','live-no-terminal','live-unknown')){
     Start-Sleep -Milliseconds 1200
 }
 if($promptText -eq 'native-error'){[Console]::Out.WriteLine('{"type":"error","message":"fixture native error"}')}
+if($promptText -like 'mixed-source-*'){
+    $event=Get-Content -Raw -LiteralPath ${quote(path.join(__dirname,'fixtures/codex-command-errors/retained-mixed-command.json'))}|ConvertFrom-Json -AsHashtable
+    if($promptText -eq 'mixed-source-denied'){$event.item.aggregated_output+=[char]10+'automatic approval review rejected: policy denied'}
+    [Console]::Out.WriteLine(($event|ConvertTo-Json -Depth 20 -Compress))
+    if($promptText -eq 'mixed-source-denied'){[Console]::Out.WriteLine('{"type":"item.completed","item":{"type":"command_execution","command":"later failed command","status":"failed","exit_code":2,"aggregated_output":"later failure must also be retained"}}')}
+    [Console]::Out.WriteLine('{"type":"item.completed","item":{"type":"command_execution","command":"echo later-success","status":"completed","exit_code":0,"aggregated_output":"ok"}}')
+    if($promptText -eq 'mixed-source-native-error'){[Console]::Out.WriteLine('{"type":"turn.failed","error":{"message":"fixture native failure"}}')}
+}
 if($promptText -eq 'denied'){
     [Console]::Out.WriteLine('{"type":"item.completed","item":{"type":"command_execution","command":"git fixture-protected-operation","status":"failed","exit_code":1,"aggregated_output":"automatic approval review rejected: policy denied"}}')
     [Console]::Out.WriteLine('{"type":"item.completed","item":{"type":"command_execution","command":"echo later-success","status":"completed","exit_code":0,"aggregated_output":"ok"}}')
@@ -76,9 +84,9 @@ $answer=@{summary='Owned fake CLI only';needsDecision=$false;fixes=@()}|ConvertT
 $index=[Array]::IndexOf($a,'--output-last-message')
 [IO.File]::WriteAllText($a[$index+1],$answer)
 [Console]::Out.WriteLine((@{type='item.completed';item=@{type='agent_message';text=$answer}}|ConvertTo-Json -Depth 5 -Compress))
-if($promptText -ne 'live-no-terminal'){[Console]::Out.WriteLine('{"type":"turn.completed"}')}
+if($promptText -notin @('live-no-terminal','mixed-source-no-terminal')){[Console]::Out.WriteLine('{"type":"turn.completed"}')}
 if($promptText -eq 'terminal-tail-hold'){[Console]::Out.Flush();Start-Sleep -Seconds 16}
-if($promptText -eq 'nonzero'){[Console]::Error.WriteLine('fixture crash');exit 7}
+if($promptText -in @('nonzero','mixed-source-nonzero')){[Console]::Error.WriteLine('fixture crash');exit 7}
 `;
     fs.writeFileSync(path.join(f.root,'codex.ps1'),script);
     if(process.platform!=='win32')fs.writeFileSync(path.join(f.root,'codex'),'#!/bin/sh\nexec pwsh -NoProfile -File "$(dirname "$0")/codex.ps1" "$@"\n',{mode:0o755});
@@ -91,6 +99,33 @@ if($promptText -eq 'nonzero'){[Console]::Error.WriteLine('fixture crash');exit 7
     return {...f,request,calls,record,config,home,capability,execCalls:()=>calls().filter(c=>c.arguments[0]==='exec'&&!c.arguments.includes('--help'))};
 }
 const call=req=>invokeAgent(req,{timeoutMs:15000});
+for(const denied of [false,true])test(`Codex exact mixed source/glob failure ${denied?'still blocks an actual denial':'retains recovered degradation'} through the production bridge without leaking command errors`,async t=>{
+    const f=fixture(t),updates=[],diagnosticPath=path.join(f.root,'diagnostic.json');
+    const options={timeoutMs:15000,diagnosticPath,onDiagnostic:d=>updates.push(d)};
+    const pending=invokeAgent({...f.request,prompt:denied?'mixed-source-denied':'mixed-source-glob'},options);
+    if(denied)await assert.rejects(pending,/PROVIDER_PERMISSION_DENIED/);
+    else assert.equal(JSON.parse(await pending).summary,'Owned fake CLI only');
+    const errors=JSON.parse(fs.readFileSync(diagnosticPath+'.command-errors.json')).commands;
+    const original=JSON.parse(fs.readFileSync(path.join(__dirname,'fixtures/codex-command-errors/retained-mixed-command.json'))).item;
+    assert.equal(errors.length,denied?2:1);assert.equal(errors[0].action,original.command);assert.equal(errors[0].exitCode,original.exit_code);
+    if(denied){assert.equal(errors[1].action,'later failed command');assert.equal(errors[1].reason,'later failure must also be retained');}
+    assert.equal(errors[0].reason,original.aggregated_output+(denied?'\nautomatic approval review rejected: policy denied':''));
+    assert.equal(errors[0].code,denied?'PERMISSION_DENIED':'TOOL_FAILURE');assert.equal(errors[0].state,denied?'OPERATOR_ATTENTION':'DEGRADED_RECOVERED');
+    const journal=JSON.parse(fs.readFileSync(diagnosticPath));assert.equal(journal.status,denied?'FAILED':'COMPLETED');
+    for(const key of ['terminalReceived','processExited','stdoutEof','stderrEof','cleanupComplete'])assert.equal(journal[key],true,key);
+    const serialized=JSON.stringify({journal,updates});for(const text of [original.command,'permission denied','blocked by policy','aggregated_output'])assert(!serialized.includes(text));
+    assert.equal(f.execCalls().length,1);assert.equal(JSON.parse(fs.readFileSync(f.record(f.request))).id,f.execCalls()[0].id);assertPolicy(f.execCalls()[0],{dev:true});
+});
+for(const [prompt,error,state] of [['mixed-source-native-error',/AGENT_EXECUTION_FAILED/,'DEGRADED'],['mixed-source-nonzero',/AGENT_EXECUTION_FAILED/,'DEGRADED'],['mixed-source-no-terminal',/PROVIDER_TERMINAL_MISSING/,'DEGRADED_RECOVERED']])test(`Codex ${prompt} retains original command evidence while native completion still fails`,async t=>{
+    const f=fixture(t),diagnosticPath=path.join(f.root,'diagnostic.json');
+    await assert.rejects(invokeAgent({...f.request,prompt},{timeoutMs:15000,diagnosticPath}),error);
+    const journal=JSON.parse(fs.readFileSync(diagnosticPath));assert.equal(journal.status,'FAILED');
+    assert.equal(journal.processExited,true);assert.equal(journal.stdoutEof,true);assert.equal(journal.stderrEof,true);
+    const original=JSON.parse(fs.readFileSync(path.join(__dirname,'fixtures/codex-command-errors/retained-mixed-command.json'))).item;
+    const errors=JSON.parse(fs.readFileSync(diagnosticPath+'.command-errors.json')).commands;
+    assert.equal(errors.length,1);assert.equal(errors[0].reason,original.aggregated_output);assert.equal(errors[0].action,original.command);assert.equal(errors[0].code,'TOOL_FAILURE');assert.equal(errors[0].state,state);
+    assert.equal(f.execCalls().length,1);assertPolicy(f.execCalls()[0],{dev:true});
+});
 test('Codex terminal telemetry waits for real exit and EOF under the original deadline without imposing the AGY 15-second tail window',async t=>{
     const f=fixture(t),updates=[];let terminal,settled=false;const ready=new Promise(r=>terminal=r),started=Date.now();
     const pending=invokeAgent({...f.request,prompt:'terminal-tail-hold'},{timeoutMs:25000,onDiagnostic:d=>{updates.push(d);if(d.terminalReceived)terminal(d);}}).finally(()=>settled=true);

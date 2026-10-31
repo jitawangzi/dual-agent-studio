@@ -12,6 +12,7 @@ try {
         # Activate only for the actual native invocation, after capability/inventory
         # probes. Probe exit/EOF must never masquerade as task completion.
         $script:StudioCodexDiagnosticAttemptId=$request.diagnosticAttemptId
+        $script:StudioCodexCommandDiagnosticsPath=$request['commandDiagnosticsPath']
     }
     if ($request['publicProofPath']) {
         $script:StudioAgyPublicProof = @{path=$request.publicProofPath;value=(Get-Content -Raw -LiteralPath $request.publicProofPath | ConvertFrom-Json -AsHashtable)}
