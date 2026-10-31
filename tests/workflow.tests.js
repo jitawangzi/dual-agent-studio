@@ -28,6 +28,40 @@ const dev = JSON.stringify({ summary: 'Added null guard and regression test', ne
 const pass = async () => ({ code: 0, stdout: 'tests passed', stderr: '' });
 async function finish(engine, run) { engine.launch(run); await engine.active.promise; return engine.store.read('runs', run.id); }
 
+test('controller review handoff parks developer false before gates/review and releases exactly once without replay or scope loss',async t=>{
+    const {store,workspace}=fixture(t),roles=[];let gates=0;
+    const engine=new Workflow(store,{snapshot:async()=> 'same-source',command:async()=>{gates++;return pass();},agent:async req=>{roles.push(req.role);return req.role==='dev'?dev:JSON.stringify(review());}});
+    const run=await finish(engine,engine.create({...config(workspace),mode:'direct',controllerManagedReview:true,cleanRoundsRequired:1,maxRounds:1,reviewMaterials:{paths:['app.js']}}));
+    assert.equal(run.currentDevSubmission.needsDecision,false);assert.equal(run.status,'NEEDS_ATTENTION');assert.equal(run.phase,'CONTROLLER_REVIEW_HANDOFF');
+    assert.equal(run.error,'CONTROLLER_MATERIAL_HANDOFF');assert.deepEqual(roles,['dev']);assert.equal(gates,0);assert.equal(run.lastReview,null);
+    assert(run.materialBaseline);assert(run.changeEvidence);assert.equal(run.controllerReviewHandoff.state,'PARKED');
+    const restarted=new Workflow(store,{snapshot:engine.snapshot,command:engine.command,agent:engine.agent});
+    assert.throws(()=>restarted.decide(run.id,{note:'generic continue'}),/CONTROLLER_MATERIAL_PREPARATION_REQUIRED/);
+    assert.throws(()=>restarted.resume(run.id),/RUN_NOT_RESUMABLE/);
+    restarted.decide(run.id,{note:'Controller prepared complete selected material',controllerReviewPrepared:true,reviewMaterials:{paths:[]}});await restarted.active.promise;
+    const saved=store.read('runs',run.id);
+    assert.equal(saved.status,'APPROVED',saved.error);assert.deepEqual(roles,['dev','review']);assert.equal(gates,1);
+    assert.equal(saved.round,1);assert.equal(saved.maxRounds,1);assert.deepEqual(saved.config.reviewMaterials.paths,['app.js']);
+    assert.deepEqual(saved.materialBaseline,run.materialBaseline);assert.deepEqual(saved.changeEvidence,run.changeEvidence);
+    assert.equal(saved.config.scope,run.config.scope);assert.equal(saved.taskPrompt,run.taskPrompt);assert.equal(saved.controllerReviewHandoff.state,'RELEASED');
+    assert.throws(()=>restarted.decide(run.id,{note:'release again',controllerReviewPrepared:true,reviewMaterials:{}}),/RUN_NOT_AWAITING_DECISION/);
+});
+test('controller handoff survives interrupted transport and never silently replays DEV or tests',async t=>{
+    const {store,workspace}=fixture(t);let calls=0;
+    const engine=new Workflow(store,{snapshot:async()=> 'source',command:async()=>{throw Error('TEST_MUST_NOT_RUN');},agent:async()=>{calls++;return dev;}});
+    const parked=await finish(engine,engine.create({...config(workspace),mode:'direct',controllerManagedReview:true}));
+    parked.status='INTERRUPTED';store.save('runs',parked);engine.resume(parked.id);await engine.active.promise;
+    const saved=store.read('runs',parked.id);assert.equal(calls,1);assert.equal(saved.phase,'CONTROLLER_REVIEW_HANDOFF');assert.equal(saved.status,'NEEDS_ATTENTION');
+    assert.deepEqual(saved.controllerReviewHandoff,parked.controllerReviewHandoff);
+});
+test('controller review option is strictly boolean and default developer false still follows normal test/review flow',async t=>{
+    const {store,workspace}=fixture(t);let gates=0;const roles=[];
+    const engine=new Workflow(store,{snapshot:async()=> 'source',command:async()=>{gates++;return pass();},agent:async r=>{roles.push(r.role);return r.role==='dev'?dev:JSON.stringify(review());}});
+    for(const value of ['true',1,null,{},[]])assert.throws(()=>engine.create({...config(workspace),controllerManagedReview:value}),/INVALID_CONTROLLER_MANAGED_REVIEW/);
+    const run=await finish(engine,engine.create({...config(workspace),mode:'direct',cleanRoundsRequired:1,maxRounds:1}));
+    assert.equal(run.status,'APPROVED',run.error);assert.deepEqual(roles,['dev','review']);assert.equal(gates,1);assert.equal(run.config.controllerManagedReview,false);
+});
+
 test('approval binds exact human revision and workspace; stale or changed plans cannot launch', t => {
     const { store, workspace, root } = fixture(t);
     const plan = store.createPlan(workspace, { finalPlan: 'Initial proposal' });

@@ -147,6 +147,7 @@ class Workflow {
         if (!fs.statSync(workspaceRoot).isDirectory()) throw new Error('WORKSPACE_NOT_FOUND');
         const mode = config.mode || 'direct';
         if (!['plan', 'audit', 'direct'].includes(mode)) throw new Error('INVALID_WORKFLOW_MODE');
+        if(config.controllerManagedReview!==undefined&&typeof config.controllerManagedReview!=='boolean')throw new Error('INVALID_CONTROLLER_MANAGED_REVIEW');
         const plan = mode === 'plan' ? this.store.approvedPlan({ ...config, workspaceRoot }) : null;
         const taskPrompt = plan ? plan.finalPlan : requiredText(config.taskPrompt, 'taskPrompt');
         const int = (value, fallback, max) => {
@@ -165,6 +166,7 @@ class Workflow {
             maxNoProgressRounds: int(config.maxNoProgressRounds, 3, 10),
             timeoutSeconds: int(config.timeoutSeconds, 1200, 7200),
             autoCommit: config.autoCommit === true,
+            controllerManagedReview: config.controllerManagedReview === true,
             devProvider: config.devProvider || 'claude', reviewProvider: config.reviewProvider || 'copilot',
             devModel: String(config.devModel || ''), reviewModel: String(config.reviewModel || ''),
             devReasoningEffort: String(config.devReasoningEffort || ''), reviewReasoningEffort: String(config.reviewReasoningEffort || ''),
@@ -298,6 +300,10 @@ class Workflow {
     async prepareContinuation(run, signal) {
         const continuation = run.continuation;
         const phase = continuation.fromPhase;
+        if(phase==='CONTROLLER_REVIEW_HANDOFF'){
+            run.phase=phase;run.continuation=null;run.resumeFrom=null;
+            return; // A transport interruption cannot release controller ownership.
+        }
         const checkpoint = continuation.checkpoint;
         const snapshot = await this.snapshot(run.workspaceRoot, signal);
         const materialSource = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
@@ -324,11 +330,26 @@ class Workflow {
         const active = this.active;
         if (active) { active.controller.abort(); await active.promise.catch(() => {}); active.lease?.release?.(); }
     }
-    decide(id, { note, extraRounds = 4, planId, approvalId, reviewMaterials }) {
+    decide(id, { note, extraRounds = 4, planId, approvalId, reviewMaterials, controllerReviewPrepared }) {
         if (this.active) throw new Error('WORKFLOW_BUSY');
         const run = this.store.read('runs', id);
         if (!['NEEDS_ATTENTION', 'REJECTED_MAX_ROUNDS'].includes(run.status)) throw new Error('RUN_NOT_AWAITING_DECISION');
         requiredText(note, 'human decision');
+        if(run.phase==='CONTROLLER_REVIEW_HANDOFF'){
+            const handoff=run.controllerReviewHandoff;
+            if(!run.config.controllerManagedReview||handoff?.state!=='PARKED'||handoff.round!==run.round||
+                handoff.submissionDigest!==hash(JSON.stringify(run.currentDevSubmission)))throw new Error('CONTROLLER_HANDOFF_INVALID');
+            if(controllerReviewPrepared!==true||!reviewMaterials)throw new Error('CONTROLLER_MATERIAL_PREPARATION_REQUIRED');
+            const selection=materials.options(reviewMaterials);
+            selection.paths=materials.options({paths:[...new Set([...run.config.reviewMaterials.paths,...selection.paths])]}).paths;
+            run.config.reviewMaterials=selection;
+            run.decisions=[...(run.decisions||[]),{note:note.trim(),kind:'CONTROLLER_MATERIAL_HANDOFF',at:now(),reviewMaterials:selection}];
+            run.controllerReviewHandoff={...handoff,state:'RELEASED',releasedAt:now()};
+            run.attention=null;run.phase='TEST';run.continuation=null;run.resumeFrom=null;
+            this.save(run,'controller_material_handoff_released');
+            return this.launch(run);
+        }
+        if(controllerReviewPrepared!==undefined)throw new Error('RUN_NOT_AWAITING_CONTROLLER_HANDOFF');
         if (reviewMaterials !== undefined) {
             if (!run.materialGaps?.length || !/^REVIEW_MATERIALS_INCOMPLETE/.test(run.error)) throw new Error('RUN_NOT_AWAITING_MATERIAL_SELECTION');
             const selection=materials.options(reviewMaterials);
@@ -674,6 +695,11 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
                 if (signal.aborted) throw new Error('RUN_CANCELLED');
                 if(run.reviewEpoch?.restartOrdinal&&run.reviewEpoch.round===run.round&&!['REVIEW','DECIDE'].includes(run.phase))throw new Error('READ_ONLY_REVIEW_RESTART_PHASE_INVALID: Gate/source invalidation or additional work requires explicit controller handling; DEV/test replay is blocked.');
                 this.save(run, 'phase');
+                if(run.phase==='CONTROLLER_REVIEW_HANDOFF'){
+                    run.status='NEEDS_ATTENTION';run.error='CONTROLLER_MATERIAL_HANDOFF';
+                    run.attention={reason:run.error,summary:'Developer completed; controller must prepare the full review material before TEST/REVIEW.'};
+                    this.save(run,'controller_material_handoff_parked');break;
+                }
                 if (run.phase === 'DEV') {
                     const beforeDev=await this.snapshot(run.workspaceRoot,signal);
                     if (!run.materialBaseline && (run.continuation || run.materialsVersion !== materials.VERSION)) run.materialBaselineUnavailable = true;
@@ -698,7 +724,7 @@ Fix the outstanding bugs; add regression tests where appropriate. Never close bu
 ${JSON.stringify(run.bugs.filter(b => b.status !== CLOSED))}
 Last independent review: ${JSON.stringify(run.lastReview)}
 Last test evidence: ${JSON.stringify(run.testGate)}
-Return ONLY JSON {"summary":"changes and validation","needsDecision":false,"fixes":[{"id":"BUG-0001","summary":"fix or disagreement evidence"}]}.`;
+Return ONLY JSON {"summary":"changes and validation","needsDecision":boolean,"fixes":[{"id":"BUG-0001","summary":"fix or disagreement evidence"}]}. Set needsDecision honestly; controllerManagedReview=${run.config.controllerManagedReview===true} structurally parks successful completion for controller material preparation regardless of this flag.`;
                     const submission = await this.call(run, 'dev', prompt, signal, parseObject);
                     requiredText(submission.summary, 'developer summary');
                     if (typeof submission.needsDecision !== 'boolean' || (!submission.needsDecision && !Array.isArray(submission.fixes))) throw new Error('INVALID_DEV_SCHEMA');
@@ -710,6 +736,11 @@ Return ONLY JSON {"summary":"changes and validation","needsDecision":false,"fixe
                     const diffArtifact=`changes-${run.round}-${crypto.randomUUID()}.txt`;
                     fs.writeFileSync(this.store.file('runs',run.id,diffArtifact),diff.code===0?diff.stdout:'Git diff unavailable: '+diff.stderr);
                     run.changeEvidence={beforeSnapshot:beforeDev,afterSnapshot:afterDev,artifact:diffArtifact,available:diff.code===0,limitations:'Diff is against HEAD, includes pre-existing tracked changes, and excludes untracked files. Snapshot fingerprints identify before/after source states, not a standalone patch.'};
+                    if(run.config.controllerManagedReview){
+                        run.controllerReviewHandoff={state:'PARKED',round:run.round,submissionDigest:hash(JSON.stringify(submission)),afterSnapshot:afterDev,createdAt:now()};
+                        run.continuation=null;run.resumeFrom=null;run.phase='CONTROLLER_REVIEW_HANDOFF';
+                        this.save(run,'dev_completed');continue;
+                    }
                     if (submission.needsDecision) { run.status = 'NEEDS_ATTENTION'; run.error = submission.summary; break; }
                     for (const bug of run.bugs.filter(b => b.status !== CLOSED)) bug.status = 'AWAITING_VERIFICATION';
                     run.continuation = null; run.resumeFrom = null;

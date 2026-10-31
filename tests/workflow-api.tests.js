@@ -75,4 +75,17 @@ test('HTTP workflow: discuss, edit and approve a version, enforce approval, audi
     const auditArtifacts = (await request('/api/runs/' + audit.id + '/artifacts')).data;
     assert(!auditArtifacts.some(name => name.includes('-dev-')), 'Clean initial audit must never invoke developer');
     assert.equal((await request('/api/runs?workspace=' + encodeURIComponent(workspace))).data.length, 2);
+    const parkedStart=await request('/api/runs',{...options,mode:'direct',controllerManagedReview:true,cleanRoundsRequired:1,maxRounds:1});
+    assert.equal(parkedStart.code,202);
+    const parked=await poll(async()=>{const r=await request('/api/runs/'+parkedStart.data.runId);return r.data.status==='NEEDS_ATTENTION'?r.data:null;});
+    await poll(async()=>!(await request('/api/status')).data.isRunning);
+    assert.equal(parked.phase,'CONTROLLER_REVIEW_HANDOFF');assert.equal(parked.currentDevSubmission.needsDecision,false);assert.equal(parked.testGate,null);assert.equal(parked.lastReview,null);
+    const beforeArtifacts=(await request(`/api/runs/${parked.id}/artifacts`)).data;
+    assert(!beforeArtifacts.some(n=>n.startsWith('tests-')||n.includes('-review-')));
+    const generic=await request(`/api/runs/${parked.id}/decision`,{note:'continue'});assert.equal(generic.code,400);assert.match(generic.data.error,/CONTROLLER_MATERIAL_PREPARATION_REQUIRED/);
+    const release=await request(`/api/runs/${parked.id}/decision`,{note:'Controller prepared complete fixture scope',controllerReviewPrepared:true,reviewMaterials:{paths:['app.js']}});assert.equal(release.code,202,JSON.stringify(release.data));
+    const released=await poll(async()=>{const r=await request('/api/runs/'+parked.id);return r.data.status!=='RUNNING'?r.data:null;});
+    assert.equal(released.status,'APPROVED',released.error);assert.equal(released.round,1);assert.equal(released.maxRounds,1);
+    const afterArtifacts=(await request(`/api/runs/${parked.id}/artifacts`)).data;
+    assert.equal(afterArtifacts.filter(n=>n.endsWith('.prompt.txt')&&n.includes('-dev-')).length,1,'successful DEV is not replayed on controller release');
 });
