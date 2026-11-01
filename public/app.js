@@ -1432,8 +1432,9 @@ async function startLoop(overrides = {}) {
     maxSelfHealAttempts: parseInt(document.getElementById('maxSelfHealAttempts')?.value, 10) || 3,
     autoCommit: document.getElementById('autoCommit')?.checked ?? false,
     mode: mode === 'audit' ? 'audit' : 'direct',
+    reviewMode: mode === 'audit' ? 'segmented' : 'whole-workspace-change',
     scope: document.getElementById('auditScope').value.trim(),
-    cleanRoundsRequired: Number(document.getElementById('cleanRoundsRequired').value),
+    cleanRoundsRequired: mode === 'audit' ? Number(document.getElementById('cleanRoundsRequired').value) : 1,
     maxNoProgressRounds: Number(document.getElementById('maxNoProgressRounds').value),
     timeoutSeconds: Number(document.getElementById('timeoutSeconds').value),
     budget: (window.ExecutionBudgetUI ? window.ExecutionBudgetUI.getBudgetConfig() : null) || undefined,
@@ -1622,7 +1623,7 @@ function renderRun(run) {
   const statusLabels = { RUNNING: '运行中', APPROVED: '已完成验收', FAILED: '执行失败', STOPPED: '已停止',
     INTERRUPTED: '服务中断', NEEDS_ATTENTION: '等待人工决策', REJECTED_MAX_ROUNDS: '轮数用尽，尚未完成' };
   const pending = run.bugs.filter(b => b.status !== 'VERIFIED_CLOSED').length;
-  const phaseLabels={DEV:'开发修复',TEST:'测试门禁',TARGET_REVIEW:'逐项定向复查',REVIEW:'整体回归审核',COMPLETE:'验收完成'};
+  const phaseLabels={DEV:'开发修复',TEST:'测试门禁',TARGET_REVIEW:'逐项定向复查',REVIEW:run.config.reviewMode==='whole-workspace-change'?'一次完整变更审核':'整体回归审核',CONTROLLER_REVIEW_HANDOFF:'控制器材料交接',COMPLETE:'验收完成'};
   summary.textContent = `${statusLabels[run.status] || run.status} · ${run.mode} · 阶段：${phaseLabels[run.phase]||run.phase}\n` +
     `第 ${run.round}/${run.maxRounds} 轮 · 待解决 ${pending} 项 · 连续验收通过 ${run.cleanRounds}/${run.config.cleanRoundsRequired} 轮\n` +
     `测试：${run.testGate?.status || '尚未执行'}${run.approval ? ` · 已批准方案 v${run.approval.version}` : ''}\n` +

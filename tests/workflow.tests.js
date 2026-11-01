@@ -26,12 +26,13 @@ const bug = (more = {}) => ({ file: 'app.js', severity: 'HIGH', problem: 'Missin
     evidence: 'null input dereferences value', acceptance: 'null input returns empty result', ...more });
 const dev = JSON.stringify({ summary: 'Added null guard and regression test', needsDecision: false, fixes: [] });
 const pass = async () => ({ code: 0, stdout: 'tests passed', stderr: '' });
+function historicalController(engine,options){const run=engine.create({...options,controllerManagedReview:false});run.config.controllerManagedReview=true;engine.store.save('runs',run);return run;}
 async function finish(engine, run) { engine.launch(run); await engine.active.promise; return engine.store.read('runs', run.id); }
 
-test('controller review handoff parks developer false before gates/review and releases exactly once without replay or scope loss',async t=>{
+test('historical segmented controller review handoff parks developer false before gates/review and releases exactly once without replay or scope loss',async t=>{
     const {store,workspace}=fixture(t),roles=[];let gates=0;
     const engine=new Workflow(store,{snapshot:async()=> 'same-source',command:async()=>{gates++;return pass();},agent:async req=>{roles.push(req.role);return req.role==='dev'?dev:JSON.stringify(review());}});
-    const run=await finish(engine,engine.create({...config(workspace),mode:'direct',controllerManagedReview:true,cleanRoundsRequired:1,maxRounds:1,reviewMaterials:{paths:['app.js']}}));
+    const run=await finish(engine,historicalController(engine,{...config(workspace),mode:'direct',controllerManagedReview:true,cleanRoundsRequired:1,maxRounds:1,reviewMaterials:{paths:['app.js']}}));
     assert.equal(run.currentDevSubmission.needsDecision,false);assert.equal(run.status,'NEEDS_ATTENTION');assert.equal(run.phase,'CONTROLLER_REVIEW_HANDOFF');
     assert.equal(run.error,'CONTROLLER_MATERIAL_HANDOFF');assert.deepEqual(roles,['dev']);assert.equal(gates,0);assert.equal(run.lastReview,null);
     assert(run.materialBaseline);assert(run.changeEvidence);assert.equal(run.controllerReviewHandoff.state,'PARKED');
@@ -46,10 +47,10 @@ test('controller review handoff parks developer false before gates/review and re
     assert.equal(saved.config.scope,run.config.scope);assert.equal(saved.taskPrompt,run.taskPrompt);assert.equal(saved.controllerReviewHandoff.state,'RELEASED');
     assert.throws(()=>restarted.decide(run.id,{note:'release again',controllerReviewPrepared:true,reviewMaterials:{}}),/RUN_NOT_AWAITING_DECISION/);
 });
-test('controller handoff survives interrupted transport and never silently replays DEV or tests',async t=>{
+test('historical segmented controller handoff survives interrupted transport and never silently replays DEV or tests',async t=>{
     const {store,workspace}=fixture(t);let calls=0;
     const engine=new Workflow(store,{snapshot:async()=> 'source',command:async()=>{throw Error('TEST_MUST_NOT_RUN');},agent:async()=>{calls++;return dev;}});
-    const parked=await finish(engine,engine.create({...config(workspace),mode:'direct',controllerManagedReview:true}));
+    const parked=await finish(engine,historicalController(engine,{...config(workspace),mode:'direct',controllerManagedReview:true}));
     parked.status='INTERRUPTED';store.save('runs',parked);engine.resume(parked.id);await engine.active.promise;
     const saved=store.read('runs',parked.id);assert.equal(calls,1);assert.equal(saved.phase,'CONTROLLER_REVIEW_HANDOFF');assert.equal(saved.status,'NEEDS_ATTENTION');
     assert.deepEqual(saved.controllerReviewHandoff,parked.controllerReviewHandoff);

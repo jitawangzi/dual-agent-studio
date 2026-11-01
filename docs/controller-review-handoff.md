@@ -1,5 +1,7 @@
 # Controller review recovery
 
+> For new controller-managed development work, [whole task change review](whole-change-review.md) supersedes the segmented recovery guidance below. The sections about source parts, receipts, checkpoints and epoch reconciliation describe historical segmented runs only. New controller-managed runs require `whole-workspace-change`, one complete native review per round, no output corrections and `autoRecover:false`. Handoff release validates the frozen full task baseline/end identity; legacy material bounds do not split or narrow this scope. Do not restart old audits or transfer their receipts, counters or deadlines to new approval.
+
 Checkpoint acknowledgements certify receipt of verified public report digests only. Each SOURCE request explicitly replaces that request's receipt-only contract and demands a new canonical source report and exact materialPart. Packaging measures this envelope within the existing prompt ceiling. Phase contract version participates in material and epoch identity. Checkpoint markers cannot satisfy source receipts; partial source receipts cannot approve a whole review.
 
 After deploying engine changes, the controller must recompute current material and epoch binding, including prompt digests, source selection, test evidence, config and schema. Reuse only evidence the current continuation/restart mechanism validates exactly. Do not edit stopped state, rewrite bindings, clear exhausted corrections, extend old deadlines, reset restart counters, or substitute checkpoint receipts for source coverage.

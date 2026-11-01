@@ -52,6 +52,10 @@ try {
         if ($request['requireSessionContinuation'] -isnot [bool]) { throw 'INVALID_SESSION_CONTINUATION: Expected boolean.' }
         $arguments.RequireSessionContinuation = $request['requireSessionContinuation']
     }
+    if ($request.ContainsKey('wholeChangeReview')) {
+        if ($request.wholeChangeReview -isnot [bool]) { throw 'INVALID_WHOLE_REVIEW_REQUEST' }
+        $arguments.WholeChangeReview=$request.wholeChangeReview
+    }
     $answer = Invoke-AgentText @arguments
     if (Get-Variable StudioAgyPublicProof -Scope Script -ErrorAction SilentlyContinue) {
         $script:StudioAgyPublicProof.value.nativeValidation='PASSED'

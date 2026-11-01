@@ -9,7 +9,7 @@ function Invoke-AgentText {
         [ValidateRange(1, 86400000)][int]$TimeoutMilliseconds = 1800000,
         [ValidateRange(0, [long]::MaxValue)][long]$DeadlineUnixMs = 0,
         [bool]$RequireSessionContinuation = $false,
-        [string]$ResponseSchemaPath, [string]$ReviewOutputKind = 'review'
+        [string]$ResponseSchemaPath, [string]$ReviewOutputKind = 'review', [bool]$WholeChangeReview = $false
     )
     $localDeadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $TimeoutMilliseconds
     if ($DeadlineUnixMs -eq 0 -or $localDeadline -lt $DeadlineUnixMs) { $DeadlineUnixMs = $localDeadline }
@@ -266,6 +266,13 @@ function Invoke-AgentText {
                 # Codex. The unchanged absolute invocation deadline still wins.
                 postTerminalExitMs=[Math]::Max(1,$DeadlineUnixMs-[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds())}
             $codexDiagnosticBox.value=$script:StudioCliDiagnostic
+        }
+        if ($WholeChangeReview) {
+            if ($providerName -cne 'antigravity' -or $Role -cne 'review' -or $ReviewOutputKind -cne 'whole' -or -not $readOnly -or $arguments -notcontains '--mode' -or $arguments -notcontains 'plan') { throw 'WHOLE_REVIEW_NATIVE_CONTRACT_INVALID' }
+            $proofVariable = Get-Variable StudioAgyPublicProof -Scope Script -ErrorAction SilentlyContinue
+            if (-not $proofVariable) { throw 'WHOLE_REVIEW_NATIVE_PROOF_REQUIRED' }
+            $proofVariable.Value.value.nativeInvocation = @{provider=$providerName;model=$Model;reasoningEffort=$ReasoningEffort;wholeChangeReview=$true;readOnlyMode='plan';executable=$command.Source;hardWriteSandbox=$false;permissionLimitation='AGY plan mode only; no independently verified OS write sandbox';arguments=$arguments}
+            Save-AgyPublicProof $proofVariable.Value
         }
         $result = Invoke-CliWithTimeout -ExecutablePath $command.Source -Arguments $arguments -StdinText $stdin -WorkingDirectory $WorkspaceRoot -EnvironmentVariables $envMap -RoleName "$Role ($Provider)" -TimeoutMilliseconds $TimeoutMilliseconds -DeadlineUnixMs $DeadlineUnixMs @streamArguments
         # Check exit status BEFORE accepting even syntactically valid JSON.

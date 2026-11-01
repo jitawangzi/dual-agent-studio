@@ -1,7 +1,7 @@
 # Shared formatting aid only. Source/receipt/evidence validation stays in the caller.
 function Get-AgyReviewOutput {
     param([string]$Kind = 'review')
-    if ($Kind -cnotin @('review', 'targeted')) { throw 'INVALID_AGY_REVIEW_SCHEMA: Unknown review output kind.' }
+    if ($Kind -cnotin @('review', 'targeted', 'whole')) { throw 'INVALID_AGY_REVIEW_SCHEMA: Unknown review output kind.' }
     $catalogPath = Join-Path $PSScriptRoot 'agy-review-output.json'
     $bytes = [IO.File]::ReadAllBytes($catalogPath)
     $catalog = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json -AsHashtable

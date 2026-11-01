@@ -218,7 +218,10 @@ for(const prompt of ['live-progress','live-no-terminal','live-unknown'])test(`Co
     const w=new Workflow(f.store,{snapshot:async()=>'source',command:async()=>{throw Error('TEST_MUST_NOT_RUN');},
         agent:async(req,options)=>{roles.push(req.role);return invokeAgent({...f.request,...req,prompt},{...options,diagnosticPath,onOutput:(...args)=>output.push(args)});},
         emit:(type,data)=>{if(type==='run_update'&&data.reviewActivity)updates.push(structuredClone(data.reviewActivity));}});
-    const run=w.create({workspaceRoot:f.workspace,taskPrompt:'owned lifecycle fixture',verifyCommand:'node --check app.js',devProvider:'codex',reviewProvider:'mock',controllerManagedReview:true});
+    const init=await execute('git',['init','-q'],{cwd:f.workspace});assert.equal(init.code,0);
+    await execute('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','add','app.js'],{cwd:f.workspace});
+    await execute('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture'],{cwd:f.workspace});
+    const run=w.create({workspaceRoot:f.workspace,taskPrompt:'owned lifecycle fixture',verifyCommand:'node --check app.js',devProvider:'codex',reviewProvider:'antigravity',reviewModel:'gemini-3.8-flash-high',reviewReasoningEffort:'high',controllerManagedReview:true});
     w.launch(run);let observed;
     for(let n=0;n<120;n++){
         observed=f.store.read('runs',run.id);

@@ -17,6 +17,7 @@ const { reviewOutput } = require('./agy-review-output.js');
 const contexts = require('./review-contexts');
 const activity = require('./review-activity');
 const liveness = require('./review-liveness');
+const whole = require('./whole-change-review');
 
 const reviewSchema = `Return ONLY one JSON object, no preface or markdown. New issues omit IDs; the engine assigns them.
 {"verdict":"APPROVED|REJECTED|NEEDS_DECISION","summary":"string","scopeComplete":true,"acceptanceComplete":true,"coverage":["actual files/checks"],"issues":[],"verifications":[],"coverageDetails":[{"target":"file/check","status":"CHECKED","checks":"string","limitations":"string"}]}
@@ -101,7 +102,7 @@ function applyReview(run, report, snapshot) {
     run.cleanRounds = clean ? run.cleanRounds + 1 : 0;
     run.lastReview = { ...report, snapshot, added, reopened, pending: pending.length, approval: run.approval, at: now() };
     run.history.push({ round: run.round, devSubmission: run.currentDevSubmission,
-        reviewVerdict: { ...report, verdict: clean ? 'APPROVED' : 'REJECTED' }, snapshot, approval: run.approval, acceptanceCriteria: run.acceptanceCriteria, testGate:run.testGate, changeEvidence:run.changeEvidence, reviewMaterials:run.reviewMaterials, reviewArtifact:run.lastResponseArtifact, reviewPromptArtifact:run.lastReviewPromptArtifact });
+        reviewVerdict: { ...report, verdict: clean ? 'APPROVED' : 'REJECTED' }, snapshot, approval: run.approval, acceptanceCriteria: run.acceptanceCriteria, testGate:run.testGate, changeEvidence:run.changeEvidence, reviewMaterials:run.reviewMaterials, ...(run.config?.reviewMode===whole.MODE?{wholeTaskBaseline:run.wholeTaskBaseline,wholeReviewMaterial:run.wholeReviewMaterial,wholeReviewAttempt:run.wholeReviewAttempt}:{}), reviewArtifact:run.lastResponseArtifact, reviewPromptArtifact:run.lastReviewPromptArtifact });
     return { clean, pending, needsDecision: criteriaBlocked || report.verdict === 'NEEDS_DECISION' || pending.some(b => b.status === 'DISPUTED') };
 }
 async function git(workspace, args, signal) {
@@ -148,6 +149,11 @@ class Workflow {
         const mode = config.mode || 'direct';
         if (!['plan', 'audit', 'direct'].includes(mode)) throw new Error('INVALID_WORKFLOW_MODE');
         if(config.controllerManagedReview!==undefined&&typeof config.controllerManagedReview!=='boolean')throw new Error('INVALID_CONTROLLER_MANAGED_REVIEW');
+        const reviewMode=config.reviewMode||(config.controllerManagedReview===true?whole.MODE:'segmented');
+        if(![whole.MODE,'segmented'].includes(reviewMode))throw Error('INVALID_REVIEW_MODE');
+        if(config.controllerManagedReview===true&&reviewMode!==whole.MODE)throw Error('CONTROLLER_WHOLE_REVIEW_REQUIRED');
+        if(reviewMode===whole.MODE&&(config.reviewContexts!==undefined||config.reviewOutputCorrections>0||config.cleanRoundsRequired>1||config.reviewLiveness?.autoRecover===true))throw Error('WHOLE_REVIEW_SINGLE_INVOCATION_REQUIRED');
+        if(reviewMode===whole.MODE&&!(config.reviewProvider==='antigravity'&&config.reviewModel&&config.reviewReasoningEffort))throw Error('WHOLE_REVIEW_NATIVE_IDENTITY_REQUIRED: explicit antigravity model and effort are required');
         const plan = mode === 'plan' ? this.store.approvedPlan({ ...config, workspaceRoot }) : null;
         const taskPrompt = plan ? plan.finalPlan : requiredText(config.taskPrompt, 'taskPrompt');
         const int = (value, fallback, max) => {
@@ -156,13 +162,14 @@ class Workflow {
             return n;
         };
         const normalized = { workspaceRoot, mode, taskPrompt,
+            reviewMode, reviewRepositories:config.reviewRepositories||[], ...(config.taskOwnership===undefined?{}:{taskOwnership:config.taskOwnership}),...(config.reviewBaseline===undefined?{}:{reviewBaseline:config.reviewBaseline}),
             reviewMaterials: materials.options(config.reviewMaterials),
             feature: String(config.feature || (mode === 'audit' ? '工程审查与修复' : '方案实施')),
             scope: String(plan?.scope || config.scope || '整个工程：自有源码、测试、配置；排除依赖、构建产物与生成文件'),
             verifyCommand: requiredText(config.verifyCommand, 'verifyCommand'),
-            maxRounds: int(config.maxRounds, 6, 50), cleanRoundsRequired: int(config.cleanRoundsRequired, 2, 5),
+            maxRounds: int(config.maxRounds, 6, 50), cleanRoundsRequired: int(config.cleanRoundsRequired, reviewMode===whole.MODE?1:2, 5),
             maxSelfHealAttempts: int(config.maxSelfHealAttempts, 3, 10),
-            reviewOutputCorrections: correctionLimit(config.reviewOutputCorrections),
+            reviewOutputCorrections: reviewMode===whole.MODE?0:correctionLimit(config.reviewOutputCorrections),
             maxNoProgressRounds: int(config.maxNoProgressRounds, 3, 10),
             timeoutSeconds: int(config.timeoutSeconds, 1200, 7200),
             autoCommit: config.autoCommit === true,
@@ -173,7 +180,7 @@ class Workflow {
             devSessionId: crypto.randomUUID(), reviewSessionId: crypto.randomUUID() };
         if(config.reviewContexts!==undefined){normalized.reviewContexts=contexts.options(config.reviewContexts);if(normalized.reviewProvider!=='antigravity')throw new Error('REVIEW_CONTEXT_PROVIDER_REQUIRED');}
         if(config.reviewLiveness!==undefined&&normalized.reviewProvider!=='antigravity')throw new Error('REVIEW_LIVENESS_PROVIDER_REQUIRED');
-        if(normalized.reviewProvider==='antigravity')normalized.reviewLiveness=liveness.options(config.reviewLiveness);
+        if(normalized.reviewProvider==='antigravity')normalized.reviewLiveness=liveness.options(reviewMode===whole.MODE?{...config.reviewLiveness,autoRecover:false,postTerminalExitSeconds:15}:config.reviewLiveness);
         if (normalized.maxRounds < normalized.cleanRoundsRequired) throw new Error('MAX_ROUNDS_BELOW_CLEAN_ROUNDS');
         if (/^\s*(exit\s+0|true|echo\s+.*)\s*;?\s*$/i.test(normalized.verifyCommand)) throw new Error('REAL_TEST_COMMAND_REQUIRED');
         const supported = ['claude', 'copilot', 'codex', 'antigravity', 'aider', 'pi', 'cursor', 'mock'];
@@ -189,6 +196,10 @@ class Workflow {
         run.materialsVersion = materials.VERSION;
         ensureBudget(run, config.budget);
         this.save(run, 'created');
+        if(reviewMode===whole.MODE){
+            try{whole.baseline(run,path.dirname(this.store.file('runs',run.id)));this.save(run,'whole_task_baseline');}
+            catch(error){run.status='FAILED';run.error=error.message;this.save(run,'whole_task_baseline_failed');throw error;}
+        }
         return run;
     }
     launch(run) {
@@ -273,6 +284,7 @@ class Workflow {
         }
         const run = this.store.read('runs', id);
         if (!['STOPPED', 'FAILED', 'INTERRUPTED'].includes(run.status)) throw new Error('RUN_NOT_RESUMABLE');
+        if(run.config.reviewMode===whole.MODE&&run.wholeReviewAttempt)throw Error('WHOLE_REVIEW_EXPLICIT_NEW_ROUND_REQUIRED: Failed review is preserved; no automatic replay or correction.');
         if (run.activePid) {
             let alive = false;
             try { process.kill(run.activePid, 0); alive = true; } catch (error) { if (error.code !== 'ESRCH') alive = true; }
@@ -297,6 +309,42 @@ class Workflow {
             return hash(fs.readFileSync(this.store.file('runs', run.id, gate.artifact))) === gate.evidenceDigest;
         } catch { return false; }
     }
+    async sourceIdentity(run,signal){
+        if(signal?.aborted)throw Error('RUN_CANCELLED');
+        return run.config.reviewMode===whole.MODE?whole.stableCapture(run,path.dirname(this.store.file('runs',run.id))).identity:this.snapshot(run.workspaceRoot,signal);
+    }
+    async materialManifest(run,signal){return run.config.reviewMode===whole.MODE?{snapshot:await this.sourceIdentity(run,signal),workspaceKey:run.workspaceKey}:materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);}
+    async reviewWholeChange(run,snapshot,signal){
+        const directory=path.dirname(this.store.file('runs',run.id));
+        if(!this.reusableGate(run,snapshot)||run.testGate.wholeSourceIdentity!==snapshot)throw Error('WHOLE_REVIEW_GATE_INVALID');
+        if(run.wholeReviewAttempt?.round===run.round)throw Error('WHOLE_REVIEW_ALREADY_INVOKED');
+        const current=whole.stableCapture(run,directory);
+        if(current.identity!==snapshot)throw Error('SOURCE_CHANGED_AFTER_TEST');
+        const material=whole.prepare(run,directory,current);
+        // New mode never consumes old parts, receipts, targeted verdicts or epochs.
+        if(run.reviewMaterials||run.materialReviewProgress||run.reviewEpoch||run.targetedReview)throw Error('WHOLE_REVIEW_LEGACY_EVIDENCE_FORBIDDEN');
+        run.wholeReviewMaterial=material.ref;
+        const binding=whole.binding(run);
+        run.wholeReviewAttempt={round:run.round,scopeIdentity:material.ref.digest,sourceIdentity:snapshot,binding,startedAt:now()};
+        this.save(run,'whole_review_started');
+        const assertFrozen=()=>{
+            if(binding!==whole.binding(run))throw Error('WHOLE_REVIEW_CONFIG_OR_GATE_DRIFT');
+            if(whole.stableCapture(run,directory).identity!==snapshot)throw Error('SOURCE_CHANGED_DURING_REVIEW');
+            whole.read(directory,material.ref);whole.read(directory,run.wholeTaskBaseline);
+            if(hash(fs.readFileSync(path.join(directory,material.manifest.diff.artifact)))!==material.manifest.diff.digest)throw Error('WHOLE_REVIEW_ARTIFACT_DRIFT');
+            if(!this.reusableGate(run,snapshot))throw Error('WHOLE_REVIEW_GATE_INVALID');
+            // Validate every source blob, including before-bytes needed for deletes.
+            for(const root of [...whole.read(directory,run.wholeTaskBaseline).roots,...current.roots])for(const plane of ['worktree','index'])for(const e of root[plane])if(e.sha256&&hash(fs.readFileSync(path.join(directory,'blobs',e.sha256)))!==e.sha256)throw Error('WHOLE_REVIEW_BLOB_DRIFT');
+        };
+        assertFrozen();
+        const report=await this.call(run,'review',whole.prompt(run,material,directory),signal,text=>{
+            assertFrozen();const report=whole.validate(parseObject(text),material,run);
+            applyReview(JSON.parse(JSON.stringify(run)),report,snapshot);
+            return report;
+        });
+        assertFrozen();run.wholeReviewFinalIdentity=snapshot;run.wholeReviewAttempt.completedAt=now();
+        return {material,report};
+    }
     async prepareContinuation(run, signal) {
         const continuation = run.continuation;
         const phase = continuation.fromPhase;
@@ -305,8 +353,8 @@ class Workflow {
             return; // A transport interruption cannot release controller ownership.
         }
         const checkpoint = continuation.checkpoint;
-        const snapshot = await this.snapshot(run.workspaceRoot, signal);
-        const materialSource = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
+        const snapshot = await this.sourceIdentity(run,signal);
+        const materialSource = await this.materialManifest(run,signal);
         const gateReusable = this.reusableGate(run,snapshot) && materials.gateMatches(run.testGate,materialSource);
         if(run.reviewEpoch&&run.reviewEpoch.phase===phase&&run.reviewEpoch.round===run.round){
             contexts.assertBinding(run,run.reviewEpoch,run.reviewEpoch.phase==='TARGET_REVIEW');
@@ -340,6 +388,11 @@ class Workflow {
             if(!run.config.controllerManagedReview||handoff?.state!=='PARKED'||handoff.round!==run.round||
                 handoff.submissionDigest!==hash(JSON.stringify(run.currentDevSubmission)))throw new Error('CONTROLLER_HANDOFF_INVALID');
             if(controllerReviewPrepared!==true||!reviewMaterials)throw new Error('CONTROLLER_MATERIAL_PREPARATION_REQUIRED');
+            if(run.config.reviewMode===whole.MODE){
+                const directory=path.dirname(this.store.file('runs',run.id));
+                if(handoff.afterIdentity!==whole.stableCapture(run,directory).identity)throw Error('WHOLE_REVIEW_HANDOFF_SOURCE_DRIFT');
+                whole.read(directory,run.wholeTaskBaseline);
+            }
             const selection=materials.options(reviewMaterials);
             selection.paths=materials.options({paths:[...new Set([...run.config.reviewMaterials.paths,...selection.paths])]}).paths;
             run.config.reviewMaterials=selection;
@@ -405,6 +458,7 @@ class Workflow {
             sessionDirectory: path.join(this.store.root, 'sessions') };
         if(role==='review'&&recovery.context){request.sessionId=recovery.sessionId;request.requireSessionContinuation=recovery.requireSessionContinuation;}
         if (role === 'review' && request.provider === 'antigravity') request.reviewOutputKind = recovery.maintenance ? 'review' : run.phase === 'TARGET_REVIEW' ? 'targeted' : 'review';
+        if(role==='review'&&run.config.reviewMode===whole.MODE){request.reviewOutputKind='whole';request.wholeChangeReview=true;request.requireSessionContinuation=false;}
         // Ledger checkpoints: before the provider, after output, after validation (accept).
         const meta = { stepId: `round-${run.round}:${run.phase}`, role, phase: run.phase, provider: request.provider,
             promptArtifact: path.basename(artifact('prompt.txt')),
@@ -443,6 +497,11 @@ class Workflow {
                 const attempt = run.callLedger.attempts.find(a=>a.id===attemptId);
                 attempt.responseArtifact=run.lastResponseArtifact;
                 attempt.promptArtifact=path.basename(artifact('prompt.txt'));
+                if(role==='review'&&run.config.reviewMode===whole.MODE){
+                    const proof=require('./agy-public-proof');
+                    const p=proof.verify(proofPath,{attemptId,sessionId:request.sessionId,schema:reviewOutput('whole').schema,text:response});
+                    if(p.nativeInvocation?.provider!==request.provider||p.nativeInvocation?.model!==request.model||p.nativeInvocation?.reasoningEffort!==request.reasoningEffort||p.nativeInvocation?.wholeChangeReview!==true||p.nativeInvocation?.readOnlyMode!=='plan'||!p.nativeInvocation?.executable)throw Error('WHOLE_REVIEW_NATIVE_IDENTITY_MISMATCH');
+                }
                 return response;
             } });
         if(fs.existsSync(proofPath))require('./agy-public-proof').outcome(proofPath,'ACCEPTED');
@@ -494,9 +553,9 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
             before = JSON.parse(bytes);
             if (before.workspaceKey !== run.workspaceKey) throw new Error('REVIEW_BASELINE_WORKSPACE_MISMATCH');
         }
-        const current = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
+        const current = await this.materialManifest(run,signal);
         if (!materials.gateMatches(gate,current)) throw new Error('SOURCE_CHANGED_AFTER_TEST');
-        if (await this.snapshot(run.workspaceRoot,signal) !== snapshot) throw new Error('SOURCE_CHANGED_AFTER_TEST');
+        if (await this.sourceIdentity(run,signal) !== snapshot) throw new Error('SOURCE_CHANGED_AFTER_TEST');
         let changeProvenance=null;
         if(run.changeEvidence?.artifact) {
             const bytes=fs.readFileSync(this.store.file('runs',run.id,run.changeEvidence.artifact));
@@ -507,7 +566,7 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
             gate,evidence,snapshot,signal,basePrompt:basePrompt(),endInstructions,changeProvenance,requiredPaths:run.materialScopePaths||[],testScopePaths:run.materialTestScopePaths||null});
         run.materialScopePaths=material.manifest.coverage.mandatoryPaths;
         run.materialTestScopePaths=material.manifest.coverage.testScopePaths;
-        if (await this.snapshot(run.workspaceRoot,signal) !== snapshot) throw new Error('SOURCE_CHANGED_DURING_MATERIALS');
+        if (await this.sourceIdentity(run,signal) !== snapshot) throw new Error('SOURCE_CHANGED_DURING_MATERIALS');
         // Deterministic identity permits reuse only when source, baseline, gate,
         // evidence, selection, policy and instructions all still match.
         const existing = run.reviewMaterials;
@@ -548,7 +607,7 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
             if(epoch)contexts.assertBinding(run,epoch,targeted);
             if(signal.aborted)throw new Error('RUN_CANCELLED');
             if(binding()!==originalBinding)throw new Error('REVIEW_CONFIG_CHANGED: Original review binding changed.');
-            if(snapshot!==await this.snapshot(run.workspaceRoot,signal) || !materials.same(material.sourceManifest,await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths)))throw new Error('SOURCE_CHANGED_DURING_REVIEW');
+            if(snapshot!==await this.sourceIdentity(run,signal) || !materials.same(material.sourceManifest,await this.materialManifest(run,signal)))throw new Error('SOURCE_CHANGED_DURING_REVIEW');
             if(!this.reusableGate(run,snapshot))throw new Error('REVIEW_MATERIAL_GATE_INVALID');
             const bytes=fs.readFileSync(this.store.file('runs',run.id,run.reviewMaterials.artifact));
             if(hash(bytes)!==run.reviewMaterials.digest)throw new Error('REVIEW_MATERIAL_DIGEST_MISMATCH');
@@ -682,6 +741,12 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
     }
     async drive(run, signal) {
         try {
+            if(run.config.reviewMode===whole.MODE){
+                if(!run.wholeTaskBaseline)throw Error('WHOLE_REVIEW_BASELINE_MISSING');
+                const directory=path.dirname(this.store.file('runs',run.id));
+                whole.read(directory,run.wholeTaskBaseline);
+                if(!run.currentDevSubmission&&!run.history.length&&run.phase==='DEV'&&whole.stableCapture(run,directory).identity!==whole.read(directory,run.wholeTaskBaseline).identity)throw Error('WHOLE_REVIEW_TASK_START_DRIFT');
+            }
             if(run.planSourceSnapshot&&!run.planSourceValidated){
                 if(await this.snapshot(run.workspaceRoot,signal)!==run.planSourceSnapshot)throw new Error('APPROVED_PLAN_SOURCE_CHANGED');
                 run.planSourceValidated=true;this.save(run,'approved_source_checked');
@@ -701,12 +766,12 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
                     this.save(run,'controller_material_handoff_parked');break;
                 }
                 if (run.phase === 'DEV') {
-                    const beforeDev=await this.snapshot(run.workspaceRoot,signal);
+                    const beforeDev=await this.sourceIdentity(run,signal);
                     if (!run.materialBaseline && (run.continuation || run.materialsVersion !== materials.VERSION)) run.materialBaselineUnavailable = true;
-                    if (!run.materialBaseline && !run.materialBaselineUnavailable) {
-                        const baseline = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
-                        const confirm = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
-                        if (!materials.same(baseline,confirm) || beforeDev !== await this.snapshot(run.workspaceRoot,signal)) throw new Error('SOURCE_CHANGED_DURING_BASELINE');
+                    if (run.config.reviewMode!==whole.MODE&&!run.materialBaseline && !run.materialBaselineUnavailable) {
+                        const baseline = await this.materialManifest(run,signal);
+                        const confirm = await this.materialManifest(run,signal);
+                        if (!materials.same(baseline,confirm) || beforeDev !== await this.sourceIdentity(run,signal)) throw new Error('SOURCE_CHANGED_DURING_BASELINE');
                         const name = 'review-source-before-dev.json';
                         fs.writeFileSync(this.store.file('runs',run.id,name),JSON.stringify(baseline,null,2));
                         run.materialBaseline = {artifact:name,digest:hash(fs.readFileSync(this.store.file('runs',run.id,name)))};
@@ -729,15 +794,22 @@ Return ONLY JSON {"summary":"changes and validation","needsDecision":boolean,"fi
                     requiredText(submission.summary, 'developer summary');
                     if (typeof submission.needsDecision !== 'boolean' || (!submission.needsDecision && !Array.isArray(submission.fixes))) throw new Error('INVALID_DEV_SCHEMA');
                     run.currentDevSubmission = submission;
-                    const afterDev=await this.snapshot(run.workspaceRoot,signal);
+                    const afterDev=await this.sourceIdentity(run,signal);
+                    const wholeEnd=run.config.reviewMode===whole.MODE?whole.stableCapture(run,path.dirname(this.store.file('runs',run.id))):null;
+                    if(wholeEnd){whole.inventory(whole.read(path.dirname(this.store.file('runs',run.id)),run.wholeTaskBaseline),wholeEnd,run.config.taskOwnership);run.wholeTaskEndIdentity=wholeEnd.identity;}
+                    if(wholeEnd){
+                        const material=whole.prepare(run,path.dirname(this.store.file('runs',run.id)),wholeEnd);
+                        run.changeEvidence={beforeSnapshot:material.manifest.startIdentity,afterSnapshot:wholeEnd.identity,artifact:material.manifest.diff.artifact,inventory:material.ref,available:true,limitations:'Exact task-start to current index/worktree delta across bound roots, including full new/deleted bytes; baseline dirty edits remain baseline. Binary/generated and repository limitations are explicit in the inventory.'};
+                    }else{
                     let diff;
                     try { diff=await git(run.workspaceRoot,['diff','HEAD','--'],signal); }
                     catch(error) { if(signal.aborted)throw error;diff={code:null,stderr:error.message}; }
                     const diffArtifact=`changes-${run.round}-${crypto.randomUUID()}.txt`;
                     fs.writeFileSync(this.store.file('runs',run.id,diffArtifact),diff.code===0?diff.stdout:'Git diff unavailable: '+diff.stderr);
                     run.changeEvidence={beforeSnapshot:beforeDev,afterSnapshot:afterDev,artifact:diffArtifact,available:diff.code===0,limitations:'Diff is against HEAD, includes pre-existing tracked changes, and excludes untracked files. Snapshot fingerprints identify before/after source states, not a standalone patch.'};
+                    }
                     if(run.config.controllerManagedReview){
-                        run.controllerReviewHandoff={state:'PARKED',round:run.round,submissionDigest:hash(JSON.stringify(submission)),afterSnapshot:afterDev,createdAt:now()};
+                        run.controllerReviewHandoff={state:'PARKED',round:run.round,submissionDigest:hash(JSON.stringify(submission)),afterSnapshot:afterDev,...(wholeEnd?{afterIdentity:wholeEnd.identity,reviewMode:whole.MODE,baseline:run.wholeTaskBaseline}:{}),createdAt:now()};
                         run.continuation=null;run.resumeFrom=null;run.phase='CONTROLLER_REVIEW_HANDOFF';
                         this.save(run,'dev_completed');continue;
                     }
@@ -747,8 +819,11 @@ Return ONLY JSON {"summary":"changes and validation","needsDecision":boolean,"fi
                     run.phase = 'TEST'; this.save(run, 'dev_completed');
                 }
                 if (run.phase === 'TEST') {
-                    const before = await this.snapshot(run.workspaceRoot, signal);
-                    const materialBefore = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
+                    const wholeDirectory=path.dirname(this.store.file('runs',run.id));
+                    const wholeBefore=run.config.reviewMode===whole.MODE?whole.stableCapture(run,wholeDirectory):null;
+                    if(wholeBefore&&run.wholeTaskEndIdentity&&wholeBefore.identity!==run.wholeTaskEndIdentity)throw Error('WHOLE_REVIEW_SOURCE_CHANGED_BEFORE_TEST');
+                    const before = wholeBefore?wholeBefore.identity:await this.sourceIdentity(run,signal);
+                    const materialBefore = wholeBefore?{snapshot:before,workspaceKey:run.workspaceKey}:await this.materialManifest(run,signal);
                     if (run.lastReview && run.lastReview.snapshot !== before) run.cleanRounds = 0;
                     const testStartedAt = Date.now();
                     const testTimeoutMs = this.executionTimeout(run, testStartedAt);
@@ -762,15 +837,18 @@ Return ONLY JSON {"summary":"changes and validation","needsDecision":boolean,"fi
                         throw error;
                     }
                     run.activePid = null;
-                    const after = await this.snapshot(run.workspaceRoot, signal);
-                    const materialAfter = await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths);
-                    const sourceChanged = before !== after || !materials.same(materialBefore,materialAfter);
+                    const wholeAfter=wholeBefore?whole.stableCapture(run,wholeDirectory):null;
+                    const after = wholeAfter?wholeAfter.identity:await this.sourceIdentity(run,signal);
+                    const materialAfter = wholeAfter?{snapshot:after,workspaceKey:run.workspaceKey}:await this.materialManifest(run,signal);
+                    const sourceChanged = before !== after || !materials.same(materialBefore,materialAfter) || (!!wholeBefore&&wholeBefore.identity!==wholeAfter.identity);
                     const output = `${result.stdout}\n${result.stderr}`;
                     const testArtifact=`tests-${run.round}-${run.failures}-${crypto.randomUUID()}.txt`;
                     fs.writeFileSync(this.store.file('runs', run.id, testArtifact), output);
                     run.testGate = { status: result.code === 0 && !sourceChanged ? 'PASS' : 'FAIL', exitCode: result.code,
                         artifact:testArtifact, evidenceDigest:hash(output), truncated:output.length>16000, beforeSnapshot:before, snapshot: after, command: run.config.verifyCommand, output: output.slice(-16000), at: now(),
                         sourceChanged, materialSourceIdentity:materialAfter.snapshot,materialPolicyVersion:materials.VERSION };
+                    if(wholeAfter)run.testGate.wholeSourceIdentity=wholeAfter.identity;
+                    if(wholeAfter&&sourceChanged)throw Error('WHOLE_REVIEW_SOURCE_CHANGED_DURING_GATE');
                     if (run.currentDevSubmission) run.currentDevSubmission.testGateStatus = run.testGate.status;
                     // On the initial audit and on recovery, always inspect before allowing a mutation.
                     if (run.testGate.status !== 'PASS' && !(run.mode === 'audit' && !run.lastReview) && !run.resumeFrom) {
@@ -785,10 +863,10 @@ Return ONLY JSON {"summary":"changes and validation","needsDecision":boolean,"fi
                         bug.status='AWAITING_VERIFICATION';bug.history||=[];
                         bug.history.push({round:run.round,status:bug.status,snapshot:after,at:now(),evidence:'源码已变化，先前关闭证据需要在当前版本重新验证。'});
                     }
-                    run.continuation = null; run.resumeFrom = null; run.phase = run.sourceAudit&&run.bugs.some(b=>b.status!==CLOSED)?'TARGET_REVIEW':'REVIEW'; this.save(run, 'test_completed');
+                    run.continuation = null; run.resumeFrom = null; run.phase = run.config.reviewMode!==whole.MODE&&run.sourceAudit&&run.bugs.some(b=>b.status!==CLOSED)?'TARGET_REVIEW':'REVIEW'; this.save(run, 'test_completed');
                 }
                 if(run.phase==='TARGET_REVIEW'){
-                    const before=await this.snapshot(run.workspaceRoot,signal);
+                    const before=await this.sourceIdentity(run,signal);
                     if(before!==run.testGate.snapshot)throw new Error('SOURCE_CHANGED_AFTER_TEST');
                     const pending=run.bugs.filter(b=>b.status!==CLOSED);
                     const targetedSchema = 'Return ONLY JSON {"summary":"checks and limitations","verifications":[{"id":"BUG-0001","result":"RESOLVED|UNRESOLVED|DISPUTED","evidence":"concrete source/test evidence"}]}. Include every requested ID exactly once. No new issue IDs in this step.';
@@ -806,8 +884,8 @@ ${evidenceInstructions}
 Return ONLY JSON {"summary":"checks and limitations","verifications":[{"id":"BUG-0001","result":"RESOLVED|UNRESOLVED|DISPUTED","evidence":"concrete source/test evidence for this acceptance condition"}]}. Include every requested ID exactly once. No new issue IDs in this step.`;
                     const material = await this.prepareReviewMaterials(run,before,signal,makePrompt,targetedSchema);
                     const report=await this.reviewMaterialParts(run,material,before,signal,true);
-                    if(before!==await this.snapshot(run.workspaceRoot,signal))throw new Error('SOURCE_CHANGED_DURING_REVIEW');
-                    if (!materials.same(material.sourceManifest,await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths))) throw new Error('SOURCE_CHANGED_DURING_REVIEW');
+                    if(before!==await this.sourceIdentity(run,signal))throw new Error('SOURCE_CHANGED_DURING_REVIEW');
+                    if (!materials.same(material.sourceManifest,await this.materialManifest(run,signal))) throw new Error('SOURCE_CHANGED_DURING_REVIEW');
                     if(report.verifications.some(v=>v.result==='RESOLVED')&&run.testGate.status!=='PASS')throw new Error('UNVERIFIED_BUG_CLOSURE');
                     run.targetedReview={...report,responseArtifact:run.lastResponseArtifact,snapshot:before,round:run.round,at:now()};
                     run.targetedReviewHistory||=[];run.targetedReviewHistory.push(run.targetedReview);
@@ -822,14 +900,16 @@ Return ONLY JSON {"summary":"checks and limitations","verifications":[{"id":"BUG
                     run.phase='REVIEW';this.save(run,'regression_review_started');
                 }
                 if (run.phase === 'REVIEW') {
-                    const before = await this.snapshot(run.workspaceRoot, signal);
+                    const before = await this.sourceIdentity(run,signal);
                     if (before !== run.testGate.snapshot) throw new Error('SOURCE_CHANGED_AFTER_TEST');
-                    const material = await this.prepareReviewMaterials(run,before,signal,()=>this.reviewPrompt(run,before));
-                    const report = await this.reviewMaterialParts(run,material,before,signal);
-                    if (before !== await this.snapshot(run.workspaceRoot, signal)) throw new Error('SOURCE_CHANGED_DURING_REVIEW');
-                    if (!materials.same(material.sourceManifest,await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths))) throw new Error('SOURCE_CHANGED_DURING_REVIEW');
+                    const isWhole=run.config.reviewMode===whole.MODE;
+                    let material,report;
+                    if(isWhole){({material,report}=await this.reviewWholeChange(run,before,signal));}
+                    else {material=await this.prepareReviewMaterials(run,before,signal,()=>this.reviewPrompt(run,before));report=await this.reviewMaterialParts(run,material,before,signal);}
+                    if (before !== await this.sourceIdentity(run,signal)) throw new Error('SOURCE_CHANGED_DURING_REVIEW');
+                    if (!isWhole&&!materials.same(material.sourceManifest,await this.materialManifest(run,signal))) throw new Error('SOURCE_CHANGED_DURING_REVIEW');
                     if (!this.reusableGate(run,before)) throw new Error('REVIEW_MATERIAL_GATE_INVALID');
-                    if(run.sourceAudit){
+                    if(run.sourceAudit&&!isWhole){
                         for(const check of report.verifications||[])if(check.result==='RESOLVED'&&run.bugs.some(b=>b.id===check.id&&b.status!==CLOSED)){
                             if(run.targetedReview?.snapshot!==before||run.targetedReview.round!==run.round||!run.targetedReview.verifications.some(v=>v.id===check.id&&v.result==='RESOLVED'))throw new Error('TARGETED_VERIFICATION_REQUIRED');
                         }
@@ -845,8 +925,9 @@ Return ONLY JSON {"summary":"checks and limitations","verifications":[{"id":"BUG
                 }
                 if (run.phase === 'DECIDE') {
                     const { clean, needsDecision, noProgress, summary, snapshot: before } = run.pendingReviewDecision;
-                    if (before !== await this.snapshot(run.workspaceRoot, signal) || !this.reusableGate(run,before) ||
-                        !materials.gateMatches(run.testGate,await materials.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths))) {
+                    if(run.config.reviewMode===whole.MODE&&run.wholeReviewFinalIdentity!==whole.stableCapture(run,path.dirname(this.store.file('runs',run.id))).identity)throw Error('WHOLE_REVIEW_SOURCE_CHANGED_BEFORE_DECISION');
+                    if (before !== await this.sourceIdentity(run,signal) || !this.reusableGate(run,before) ||
+                        !materials.gateMatches(run.testGate,await this.materialManifest(run,signal))) {
                         run.cleanRounds = 0; run.phase = 'TEST'; this.save(run, 'decision_source_changed'); continue;
                     }
                     if (signal.aborted) throw new Error('RUN_CANCELLED');
@@ -857,7 +938,7 @@ Return ONLY JSON {"summary":"checks and limitations","verifications":[{"id":"BUG
                         if (run.config.autoCommit) {
                             const add = await git(run.workspaceRoot, ['add', '-A'], signal);
                             if (add.code !== 0) throw new Error('GIT_ADD_FAILED: ' + add.stderr);
-                            if (before !== await this.snapshot(run.workspaceRoot, signal)) throw new Error('SOURCE_CHANGED_BEFORE_COMMIT');
+                            if (before !== await this.sourceIdentity(run,signal)) throw new Error('SOURCE_CHANGED_BEFORE_COMMIT');
                             const staged = await git(run.workspaceRoot, ['diff', '--cached', '--quiet'], signal);
                             if (staged.code === 1) {
                                 const commit = await git(run.workspaceRoot, ['commit', '-m', `fix: ${run.feature} (dual-agent verified)`], signal);

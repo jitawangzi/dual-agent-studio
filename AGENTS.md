@@ -1,5 +1,9 @@
 # AGENTS.md - Dual-Agent Studio AI Agent Guidelines & Architecture Manual
 
+## Latest development review requirement (2026-11-01)
+
+For the controller-managed development workflow, follow [whole task change review](docs/whole-change-review.md): one developer, then ONE independent native reviewer invocation covering ALL task modifications and cross-file behavior. After fixes, perform one new complete review against the original task baseline. This supersedes old multipart/paging/checkpoint/two-initial-reviewer defaults for this workflow. No segmented calls, hidden summary stages, automatic review correction/retry/recovery, truncated approval or historical receipt migration. Preserve native exit0 plus actual stdout/stderr EOF, source/config/gate freeze, all prior dirty/index state and failed evidence. Controller prepares materials after development; root controller does not implement. Mail stays on hold pending actual validation and the AGY exit investigation. See the linked document for API configuration and explicit SVN/AGY permission limitations.
+
 > **Universal 100% Autonomous Dual-Agent Orchestration Studio & Web Cockpit**  
 > **Default Author Tag**: `shuyongqiang`  
 > **Target Environment**: Windows (PowerShell 7.0+ / Node.js 18.0+)  

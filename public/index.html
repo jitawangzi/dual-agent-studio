@@ -207,6 +207,7 @@
         <!-- 4. REVIEWER AGENT CONFIG (2 Rows + Custom Model ID + Session ID) -->
         <div class="panel-section">
           <h2>🔍 审查方配置 (Reviewer Agent)</h2>
+          <p class="audit-help">开发任务：一位独立审核员一次审完全部任务变更。目前完整变更模式需要 Antigravity、明确模型和思考强度；历史分段审计保持可读。</p>
           <!-- ROW 1: 引擎 & 模型系列 -->
           <div class="form-row">
             <div class="form-group flex-1">
@@ -271,7 +272,7 @@
           </div>
           <div class="form-row">
             <div class="form-group flex-1">
-              <label for="cleanRoundsRequired">连续无新增问题轮数</label>
+              <label for="cleanRoundsRequired">审计模式连续通过轮数（开发任务为一次完整审核）</label>
               <input id="cleanRoundsRequired" type="number" min="1" max="5" value="2">
             </div>
             <div class="form-group flex-1">
