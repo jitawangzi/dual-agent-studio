@@ -279,14 +279,16 @@ test('real provider rejects nonzero exit and malformed stream instead of accepti
     await assert.rejects(invokeAgent({ ...request, prompt: 'malformed' }, { timeoutMs: 15000 }), /INVALID_AGY_STREAM/);
 });
 
-test('Codex native thread is checkpointed before timeout and reused by the next real bridge call', async t => {
+for (const startupDelayMs of [0, 4500]) {
+test(`Codex native thread is checkpointed before timeout and reused by the next real bridge call${startupDelayMs ? ' after delayed capability probe' : ''}`, { timeout: 90000 }, async t => {
     const f = fakeAgy(t);
     fs.writeFileSync(path.join(f.root, 'codex.ps1'), `
 $prompt = [Console]::In.ReadToEnd()
-if ($args -contains '--help') { [Console]::Out.WriteLine('--approve-for-me'); exit 0 }
+if ($args -contains '--help') { Start-Sleep -Milliseconds ${startupDelayMs}; [Console]::Out.WriteLine('--approve-for-me'); exit 0 }
 if ($prompt -eq 'malformed') { [Console]::Out.WriteLine('not-json'); exit 0 }
+[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'native.pid'), [string]$PID)
 [Console]::Out.WriteLine('{"type":"thread.started","thread_id":"native-checkpoint-thread"}')
-if ($prompt -eq 'sleep') { Start-Sleep -Seconds 15 }
+if ($prompt -eq 'sleep') { Start-Sleep -Seconds 120 }
 $arguments = @($args)
 $outputIndex = [Array]::IndexOf($arguments, '--output-last-message')
 $isResume = $arguments -contains 'resume' -and $arguments -contains 'native-checkpoint-thread'
@@ -299,14 +301,63 @@ $isResume = $arguments -contains 'resume' -and $arguments -contains 'native-chec
         fs.writeFileSync(path.join(f.root, 'codex'), '#!/bin/sh\nexec pwsh -NoProfile -File "$(dirname "$0")/codex.ps1" "$@"\n', { mode: 0o755 });
     }
     const request = { ...f.request, provider: 'codex', sessionId: 'isolated-dev-session', model: '', prompt: 'sleep' };
-    await assert.rejects(invokeAgent(request, { timeoutMs: 4000 }), /EXECUTION_TIMEOUT/);
+    // Cold bridge/helper compilation, the capability probe and the wrapper all
+    // precede native INIT. An absolute 4 s deadline can expire before any thread
+    // exists. Measure this checkpoint test's watchdog from the *delivered* INIT:
+    // provider-adapters writes the session before publishing that diagnostic.
+    // The independent absolute deadline still bounds startup/readiness failures;
+    // the real bridge deadline itself is exercised by the separate budget test.
+    const started = Date.now();
+    let readyAt, timeoutAt, bridge, invocationDirectory, checkpointFile, watchdogFired = false;
+    let lastDiagnostic;
+    await assert.rejects(invokeAgent(request, { timeoutMs: 45000, signal: t.signal,
+        onSpawn: proc => {
+            bridge = proc;
+            invocationDirectory = path.dirname(proc.spawnargs[proc.spawnargs.indexOf('-RequestPath') + 1]);
+        },
+        onDiagnostic: diagnostic => {
+            lastDiagnostic = diagnostic;
+            if (!readyAt && diagnostic.events.some(event => event.kind === 'INIT')) {
+                const files = fs.readdirSync(request.sessionDirectory).filter(file => file.endsWith('.json'));
+                assert.equal(files.length, 1, 'INIT must be delivered after checkpoint persistence');
+                checkpointFile = path.join(request.sessionDirectory, files[0]);
+                assert.equal(JSON.parse(fs.readFileSync(checkpointFile, 'utf8')).id, 'native-checkpoint-thread');
+                readyAt = Date.now();
+                timeoutAt = readyAt + 250;
+            }
+        },
+        health: () => {
+            if (timeoutAt && Date.now() >= timeoutAt) {
+                watchdogFired = true;
+                return 'EXECUTION_TIMEOUT';
+            }
+        }
+    }), error => {
+        assert.match(error.message, /^EXECUTION_TIMEOUT$/);
+        assert.equal(error.cleanupVerified, true);
+        return true;
+    });
+    assert(readyAt, 'the timeout must follow actual native INIT, not cold startup');
+    assert(watchdogFired, 'the readiness-relative watchdog must trigger before the absolute startup bound');
+    assert.equal(lastDiagnostic.terminalReceived, false, 'timeout must interrupt an unfinished native turn');
+    assert.throws(() => process.kill(bridge.pid, 0), /ESRCH/);
+    const nativePid = Number(fs.readFileSync(path.join(f.root, 'native.pid'), 'utf8'));
+    assert(Number.isInteger(nativePid) && nativePid > 0);
+    assert.throws(() => process.kill(nativePid, 0), /ESRCH/);
+    assert.equal(fs.existsSync(invocationDirectory), false);
+    assert(Date.now() - started < 60000, 'timeout and owned-tree cleanup must remain bounded');
+    if (startupDelayMs) assert(readyAt - started >= startupDelayMs, 'exercise startup beyond the former 4 s deadline');
+    t.diagnostic(JSON.stringify({ startupDelayMs, readyAfterMs: readyAt - started, timeoutAfterReadyMs: Date.now() - readyAt, watchdogFired }));
     const sessionFiles = fs.readdirSync(request.sessionDirectory).filter(f => f.endsWith('.json'));
     assert.equal(sessionFiles.length, 1);
     assert.equal(JSON.parse(fs.readFileSync(path.join(request.sessionDirectory, sessionFiles[0]), 'utf8')).id, 'native-checkpoint-thread');
-    const answer = JSON.parse(await invokeAgent({ ...request, prompt: 'finish' }, { timeoutMs: 15000 }));
+    const checkpointBytes = fs.readFileSync(checkpointFile);
+    const answer = JSON.parse(await invokeAgent({ ...request, prompt: 'finish' }, { timeoutMs: 15000, signal: t.signal }));
     assert.equal(answer.resumed, true);
-    await assert.rejects(invokeAgent({ ...request, prompt: 'malformed' }, { timeoutMs: 15000 }), /INVALID_CODEX_STREAM/);
+    await assert.rejects(invokeAgent({ ...request, prompt: 'malformed' }, { timeoutMs: 15000, signal: t.signal }), /INVALID_CODEX_STREAM/);
+    assert.deepEqual(fs.readFileSync(checkpointFile), checkpointBytes, 'failed stream must preserve the reusable native thread');
 });
+}
 
 test('cancellation terminates a real descendant with ignored stdio before releasing the caller', async t => {
     const { workspace } = fixture(t), marker = path.join(workspace, 'late-write');
