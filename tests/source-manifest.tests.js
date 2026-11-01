@@ -9,6 +9,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { execFileSync } = require('child_process');
 const { createFixture } = require('./helpers/studio-fixture');
 const { sourceSnapshot } = require('../engine/workflow');
 const {
@@ -16,6 +17,67 @@ const {
     compareManifests,
     computeLegacySnapshot
 } = require('../engine/source-manifest');
+
+function gitFixture(cwd, ...args) {
+    return execFileSync('git', ['-c', 'user.name=Studio Test', '-c', 'user.email=studio@example.invalid',
+        '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function submoduleFixture(t) {
+    const f = createFixture(t);
+    gitFixture(f.workspace, 'init');
+    const child = path.join(f.workspace, 'sop');
+    fs.mkdirSync(child);
+    gitFixture(child, 'init');
+    fs.writeFileSync(path.join(child, 'rules.md'), 'original\n');
+    gitFixture(child, 'add', '.');
+    gitFixture(child, 'commit', '-m', 'initial');
+    const oid = gitFixture(child, 'rev-parse', 'HEAD');
+    gitFixture(f.workspace, 'add', 'app.js');
+    gitFixture(f.workspace, 'update-index', '--add', '--cacheinfo', `160000,${oid},sop`);
+    return { ...f, child, oid };
+}
+
+test('submodules: snapshots include dirty/untracked files and revision changes', async t => {
+    const f = submoduleFixture(t);
+    const before = await buildManifest(f.workspace);
+    assert.deepEqual(before.entries.map(e => e.path), ['app.js', 'sop', 'sop/rules.md']);
+    assert.equal(before.snapshot, await sourceSnapshot(f.workspace));
+    fs.writeFileSync(path.join(f.child, 'rules.md'), 'changed\n');
+    fs.writeFileSync(path.join(f.child, 'new.md'), 'untracked\n');
+    const after = await buildManifest(f.workspace);
+    assert.notEqual(before.snapshot, after.snapshot);
+    const diff = compareManifests(before, after);
+    assert.deepEqual(diff.modified, ['sop/rules.md']);
+    assert.deepEqual(diff.added, ['sop/new.md']);
+    gitFixture(f.child, 'commit', '--allow-empty', '-m', 'revision only');
+    const revised = await buildManifest(f.workspace);
+    assert.notEqual(revised.snapshot, after.snapshot);
+    assert(compareManifests(after, revised).reasons.some(r => r.startsWith('SUBMODULE_CHANGED')));
+    gitFixture(f.workspace, 'update-index', '--cacheinfo', `160000,${gitFixture(f.child, 'rev-parse', 'HEAD')},sop`);
+    assert.notEqual(revised.snapshot, await sourceSnapshot(f.workspace));
+    fs.unlinkSync(path.join(f.child, 'rules.md'));
+    assert.notEqual(revised.snapshot, await sourceSnapshot(f.workspace));
+});
+
+test('submodules: nested repositories are included and uninitialized modules fail closed', async t => {
+    const f = submoduleFixture(t);
+    const nested = path.join(f.child, 'nested');
+    fs.mkdirSync(nested);
+    gitFixture(nested, 'init');
+    fs.writeFileSync(path.join(nested, 'file.txt'), 'nested\n');
+    gitFixture(nested, 'add', '.');
+    gitFixture(nested, 'commit', '-m', 'nested');
+    gitFixture(f.child, 'update-index', '--add', '--cacheinfo', `160000,${gitFixture(nested, 'rev-parse', 'HEAD')},nested`);
+    const before = await buildManifest(f.workspace);
+    assert(before.entries.some(e => e.path === 'sop/nested/file.txt'));
+    fs.writeFileSync(path.join(nested, 'file.txt'), 'edited\n');
+    assert.notEqual(before.snapshot, await sourceSnapshot(f.workspace));
+    fs.mkdirSync(path.join(f.workspace, 'missing'));
+    gitFixture(f.workspace, 'update-index', '--add', '--cacheinfo', `160000,${f.oid},missing`);
+    await assert.rejects(sourceSnapshot(f.workspace), /SUBMODULE_NOT_INITIALIZED: missing/);
+    await assert.rejects(buildManifest(f.workspace), /SUBMODULE_NOT_INITIALIZED: missing/);
+});
 
 test('buildManifest: generates deterministic manifest and matches sourceSnapshot', async (t) => {
     const f = createFixture(t);

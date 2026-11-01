@@ -31,6 +31,9 @@ class Watchdog {
 function eligible(run,signal) {
     return !signal?.aborted&&run.status==='FAILED'&&run.mode==='audit'&&run.phase==='REVIEW'&&!run.config.autoCommit&&
         run.config.reviewProvider==='antigravity'&&!!run.config.reviewContexts&&run.config.reviewLiveness?.autoRecover===true&&
-        /^(CLI_IDLE_TIMEOUT|CLI_COMPLETION_EXIT_TIMEOUT)(:|$)/.test(run.error||'')&&run.lastCallCleanupVerified===true;
+        // A structured result followed by a stuck process/pipe is a transport
+        // completion defect. Fresh context does not establish a changed condition
+        // and must not automatically repeat an entire review after this failure.
+        /^CLI_IDLE_TIMEOUT(:|$)/.test(run.error||'')&&run.lastCallCleanupVerified===true;
 }
 module.exports={DEFAULTS,options,Watchdog,eligible};

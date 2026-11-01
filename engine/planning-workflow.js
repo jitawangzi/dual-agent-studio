@@ -4,7 +4,7 @@ const {trackedCall,interruptOpenAttempts}=require('./call-ledger');
 const {ensureBudget,startActiveTracking,stopActiveTracking,recoverBudget}=require('./execution-budget');
 const {invokeAgent}=require('./process-runner');
 const {sourceSnapshot,parseObject}=require('./workflow');
-const {normalizeReviewer}=require('./audit-config');
+const {normalizePlanner}=require('./audit-config');
 const {checkReviewers}=require('./agent-health');
 const {hash,now,workspaceKey}=require('./run-store');
 const {readDraft,saveDraft,checkDraft,comparePlans}=require('./planning-state');
@@ -95,7 +95,7 @@ class PlanningWorkflow{
         const workspaceRoot=fs.realpathSync(text(config.workspaceRoot));if(!fs.statSync(workspaceRoot).isDirectory())throw new Error('INVALID_WORKSPACE');
         for(const old of this.store.list('discussions',workspaceRoot))liveCalls(old);
         const catalog=typeof this.catalog==='function'?this.catalog():this.catalog;
-        const members=list(config.members,2,6).map((m,i)=>({...normalizeReviewer(m,i,catalog),id:crypto.randomUUID(),index:i}));
+        const members=list(config.members,2,6).map((m,i)=>({...normalizePlanner(m,i,catalog),id:crypto.randomUUID(),index:i}));
         const timeoutSeconds=config.timeoutSeconds===undefined?1200:Number(config.timeoutSeconds);
         if(!Number.isInteger(timeoutSeconds)||timeoutSeconds<1||timeoutSeconds>7200)throw new Error('INVALID_PLANNING_TIMEOUT');
         let parent=null;

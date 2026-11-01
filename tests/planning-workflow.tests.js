@@ -19,6 +19,15 @@ async function answer(request){
   throw new Error('Unexpected role '+request.role);
 }
 async function ready(f){const r=f.engine.create(f.config);f.engine.launch(r);await f.engine.active.promise;return f.store.read('discussions',r.id);}
+test('Antigravity participates in investigation, proposals and challenges with its native model ID',async t=>{
+  const calls=[];const f=fixture(t,{catalog:require('../models-config.json'),agent:async r=>{calls.push(r);return answer(r);}});
+  f.config.members[0]={name:'Antigravity architect',provider:'antigravity',model:'gemini-3.8-flash-medium',reasoningEffort:'medium'};
+  const r=await ready(f);assert.equal(r.status,'READY',r.error);
+  const agy=calls.filter(c=>c.provider==='antigravity');
+  assert.deepEqual(agy.map(c=>c.role),['plan-investigate','plan-propose','plan-challenge']);
+  assert(agy.every(c=>c.model==='gemini-3.8-flash-medium'&&c.reasoningEffort==='medium'));
+  f.config.members[0].reasoningEffort='high';assert.throws(()=>f.engine.create(f.config),/UNSUPPORTED_MODEL_EFFORT/);
+});
 function decision(r){return {workspaceRoot:r.workspaceRoot,version:r.version,selections:r.members.flatMap(m=>m.proposal.proposals).map((p,i)=>({proposalId:p.id,decision:i?'DEFER':'ADOPT',reason:i?'Avoid duplicate work':'Bounded improvement',acceptance:[criterion]})),answers:r.questions.map(q=>({questionId:q.id,answer:'Reject empty input'}))};}
 test('planning investigates first, independently proposes then challenges with fresh sessions and bounded concurrency',async t=>{
   const calls=[];let active=0,peak=0;const f=fixture(t,{agent:async r=>{calls.push(r);active++;peak=Math.max(peak,active);await new Promise(resolve=>setTimeout(resolve,5));active--;return answer(r);}});

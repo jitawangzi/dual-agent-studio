@@ -1,25 +1,31 @@
 #requires -Version 7.0
-param([Parameter(Mandatory)][ValidateSet('codex','claude','copilot','pi')][string]$Provider)
+param([Parameter(Mandatory)][ValidateSet('codex','claude','copilot','pi','antigravity')][string]$Provider)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 . (Join-Path $PSScriptRoot 'orchestrator-lib.ps1')
 $names = if ($Provider -eq 'claude') { @('claude.exe','claude','claude.ps1','claude.cmd') } else { @($Provider,"$Provider.ps1","$Provider.cmd") }
+if ($Provider -eq 'antigravity') { $names = @('agy','agy.exe') }
 $command = Get-Command $names -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $command) { @{ ok=$false; code='CLI_MISSING'; version=''; auth='UNKNOWN' } | ConvertTo-Json -Compress; exit 0 }
 function Run-Check([string[]]$Arguments) {
     Invoke-CliWithTimeout -ExecutablePath $command.Source -Arguments $Arguments -StdinText '' -WorkingDirectory ([IO.Path]::GetTempPath()) -RoleName 'Environment check' -TimeoutSeconds 15 6>$null 3>$null
 }
 try {
-    $version = Run-Check @('--version')
+    # agy has no --version flag; capability checks use its documented help output.
+    $version = if ($Provider -eq 'antigravity') { $null } else { Run-Check @('--version') }
     $helpArgs = if ($Provider -eq 'codex') { @('exec','--help') } else { @('--help') }
     $help = Run-Check $helpArgs
+    if ($Provider -eq 'antigravity') { $version = $help }
     $required = switch ($Provider) {
         'codex' { @('--json','--config','--output-last-message','--skip-git-repo-check') }
         'claude' { @('--print','--tools','--strict-mcp-config','--model','--effort') }
         'copilot' { @('--deny-tool','--available-tools','--model','--reasoning-effort','--session-id') }
         'pi' { @('--print','--tools','--model','--thinking','--session') }
+        'antigravity' { @('--print','--print-timeout','--model','--effort','--mode') }
     }
-    $missing = @($required | Where-Object { -not $help.Stdout.Contains($_) })
+    # agy writes successful --help output to stderr.
+    $helpText = if ($Provider -eq 'antigravity') { $help.Combined } else { $help.Stdout }
+    $missing = @($required | Where-Object { -not $helpText.Contains($_) })
     $ok = $version.ExitCode -eq 0 -and $help.ExitCode -eq 0 -and $missing.Count -eq 0
     $auth = 'UNKNOWN'
     # Never emit raw authentication output (it may contain account information).

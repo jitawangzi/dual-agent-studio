@@ -60,7 +60,7 @@ test('routine checkpoints acknowledge only verified digest manifest; source and 
 test('checkpoint prompt size stays bounded as verified source history grows; all source calls remain charged',async t=>{
     const f=largeContextFixture(t),saved=await finish(f.w,f.run);assert.equal(saved.status,'APPROVED',saved.error);
     const calls=f.calls.filter(c=>c.prompt.includes('CHECKPOINT_ACK_REQUIRED '));assert.equal(calls.length,10);
-    assert(Math.max(...calls.map(c=>c.prompt.length))<4000);assert.equal(saved.callLedger.attempts.length,54);
-    assert.equal(saved.materialReviewProgress.parts.length,43);assert.equal(saved.reviewEpoch.callsUsed,54);
+    assert(Math.max(...calls.map(c=>c.prompt.length))<4000);assert.equal(saved.callLedger.attempts.length,54+saved.reviewEpoch.reconciliationSize.pages);
+    assert.equal(saved.materialReviewProgress.parts.length,43);assert.equal(saved.reviewEpoch.callsUsed,saved.callLedger.attempts.length);
     t.diagnostic(JSON.stringify({checkpointCalls:calls.length,maxPromptChars:Math.max(...calls.map(c=>c.prompt.length)),totalChargedCalls:saved.callLedger.attempts.length}));
 });

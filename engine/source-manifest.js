@@ -36,11 +36,13 @@ async function git(workspace, args, signal) {
     return execute('git', args, { cwd: workspace, signal, timeoutMs: 60000 });
 }
 
-async function enumerateSourceFiles(workspace, signal) {
+async function enumerateSourceFiles(workspace, signal, depth = 0) {
+    if (depth > 32) throw new Error('SNAPSHOT_SUBMODULE_DEPTH_EXCEEDED');
     const repo = await git(workspace, ['rev-parse', '--show-toplevel'], signal);
     let files = [];
     let isGit = false;
     let headRef = 'UNBORN';
+    const submodules = new Map();
 
     if (repo.code === 0) {
         const head = await git(workspace, ['rev-parse', '--verify', 'HEAD'], signal);
@@ -49,6 +51,28 @@ async function enumerateSourceFiles(workspace, signal) {
         if (listing.code !== 0) throw new Error('SNAPSHOT_FAILED');
         files = [...new Set(listing.stdout.split('\0').filter(Boolean))];
         isGit = true;
+        const index = await git(workspace, ['ls-files', '--stage', '-z', '--', '.'], signal);
+        if (index.code !== 0) throw new Error('SNAPSHOT_FAILED');
+        for (const row of index.stdout.split('\0').filter(Boolean)) {
+            const match = /^160000 ([a-f0-9]+) (\d)\t([\s\S]+)$/.exec(row);
+            if (!match) continue;
+            const [, indexOid, stage, relative] = match;
+            if (stage !== '0') throw new Error(`SUBMODULE_UNMERGED: ${relative}`);
+            if (/^(\.studio|\.ai-workspace)[/\\]/.test(relative)) continue;
+            const target = path.join(workspace, relative);
+            // Never traverse a replacement symlink or silently use the parent's repository
+            // for an uninitialized submodule directory.
+            const stat = fs.existsSync(target) ? fs.lstatSync(target) : null;
+            if (!stat?.isDirectory() || stat.isSymbolicLink()) throw new Error(`SUBMODULE_NOT_INITIALIZED: ${relative}`);
+            const childRepo = await git(target, ['rev-parse', '--show-toplevel'], signal);
+            if (childRepo.code !== 0 || workspaceKey(childRepo.stdout.trim()) !== workspaceKey(target)) {
+                throw new Error(`SUBMODULE_NOT_INITIALIZED: ${relative}`);
+            }
+            const child = await enumerateSourceFiles(target, signal, depth + 1);
+            submodules.set(normalizePosix(relative), JSON.stringify({ indexOid, headRef: child.headRef }));
+            for (const file of child.files) files.push(normalizePosix(path.join(relative, file)));
+            for (const [file, identity] of child.submodules) submodules.set(normalizePosix(path.join(relative, file)), identity);
+        }
     }
 
     if (!isGit || files.length === 0) {
@@ -75,8 +99,9 @@ async function enumerateSourceFiles(workspace, signal) {
     // Normalize paths to POSIX and sort identical to legacy sourceSnapshot (.sort())
     const normalized = files.map(normalizePosix);
     const sorted = [...new Set(normalized)].sort();
+    if (sorted.length > 50000) throw new Error('SNAPSHOT_TOO_MANY_FILES');
 
-    return { files: sorted, isGit, headRef };
+    return { files: sorted, isGit, headRef, submodules };
 }
 
 async function computeLegacySnapshot(workspace, signal, enumeration = null) {
@@ -91,6 +116,11 @@ async function computeLegacySnapshot(workspace, signal, enumeration = null) {
         if (signal?.aborted) throw new Error('RUN_CANCELLED');
         digest.update(file);
         digest.update('\0');
+        if (enumResult.submodules?.has(file)) {
+            digest.update('SUBMODULE:' + enumResult.submodules.get(file));
+            digest.update('\0');
+            continue;
+        }
         const target = path.join(workspace, file);
         let stat;
         try {
@@ -138,6 +168,12 @@ async function buildManifest(workspace, { signal } = {}) {
     const entries = [];
     for (const relPath of initialEnumeration.files) {
         if (signal?.aborted) throw new Error('RUN_CANCELLED');
+        if (initialEnumeration.submodules.has(relPath)) {
+            const identity = initialEnumeration.submodules.get(relPath);
+            entries.push({ path: relPath, kind: 'submodule', mode: 0o160000,
+                size: Buffer.byteLength(identity), sha256: crypto.createHash('sha256').update(identity).digest('hex') });
+            continue;
+        }
         const absPath = path.join(resolved, relPath);
         let stat;
         try {
@@ -309,6 +345,10 @@ function compareManifests(before, after) {
 
     // 3. Large change set
     const totalChanges = added.length + modified.length + deleted.length;
+    if ([...added, ...modified, ...deleted].some(p => beforeMap.get(p)?.kind === 'submodule' || afterMap.get(p)?.kind === 'submodule')) {
+        requiresFullAudit = true;
+        reasons.push('SUBMODULE_CHANGED: Submodule revision or registration changed');
+    }
     if (totalChanges > 20) {
         requiresFullAudit = true;
         reasons.push(`LARGE_CHANGE_SET: Total changed files (${totalChanges}) exceeds targeted review threshold (20)`);

@@ -103,7 +103,7 @@ async function invokeAgent(request, options = {}) {
         }
         if(watchdog)transport.postTerminalExitMs=watchdog.config.postTerminalExitSeconds*1000;
         if (request.provider?.toLowerCase() === 'antigravity' && request.role === 'review') {
-            const contract = reviewOutput(request.reviewOutputKind);
+            const contract = reviewOutput(request.reviewOutputKind,request.wholeChangeIds);
             fs.writeFileSync(schemaFile, JSON.stringify(contract.schema), { encoding: 'utf8', flag: 'wx' });
             transport.responseSchemaPath = schemaFile;
         }
@@ -130,7 +130,7 @@ async function invokeAgent(request, options = {}) {
         if (!fs.existsSync(output)) throw new Error('AGENT_OUTPUT_MISSING');
         const text = fs.readFileSync(output, 'utf8').trim();
         if (!text) throw new Error('AGENT_OUTPUT_EMPTY');
-        if(proofFile)publicProof.verify(proofFile,{attemptId:diagnostic.value.attemptId,sessionId:request.sessionId,schema:reviewOutput(request.reviewOutputKind).schema,text});
+        if(proofFile)publicProof.verify(proofFile,{attemptId:diagnostic.value.attemptId,sessionId:request.sessionId,schema:reviewOutput(request.reviewOutputKind,request.wholeChangeIds).schema,text});
         diagnostic?.finish('COMPLETED','NONE');
         return text;
     } catch(error) {

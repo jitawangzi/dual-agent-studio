@@ -97,6 +97,8 @@ function Invoke-CliWithTimeout {
     $terminalDeadline = [long]::MaxValue
     $exitObserved = $false
     $lastHeartbeat = [long]0
+    $launchKind=if ($ext -in @('.cmd','.bat')) {'CMD_WRAPPER'} elseif ($ext -eq '.ps1') {'POWERSHELL_WRAPPER'} else {'NATIVE'}
+    $runtime = @{process=$process;job=$null;pid=$null;creationUnixMs=$null;handleRetained=$false;launchKind=$launchKind;stdout=$null;stderr=$null;stdinClosed=$false;inputTask=$null}
     try {
         if (-not ('DualAgentStudio.CliPipeReader' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'cli-pipe-reader.cs') }
         if ($IsWindows) {
@@ -111,6 +113,9 @@ function Invoke-CliWithTimeout {
         # Retain the original OS handle. Cleanup never reopens a numeric PID.
         $null = $process.Handle
         if ($null -ne $job) { $job.Attach($process) }
+        $runtime.job=$job;$runtime.pid=$process.Id;$runtime.handleRetained=$true
+        $runtime.creationUnixMs=([DateTimeOffset]$process.StartTime.ToUniversalTime()).ToUnixTimeMilliseconds()
+        if ($diagnostic) { $diagnostic.runtimeContext=$runtime }
 
         # Read/write tasks do I/O only. PowerShell callbacks always execute on
         # this calling runspace, interleaved with stdin and deadline checks.
@@ -118,6 +123,7 @@ function Invoke-CliWithTimeout {
         $stderrReader = [DualAgentStudio.CliPipeReader]::new($process.StandardError, $false, $false, $inputCancellation.Token)
         $stdoutTask = $stdoutReader.Completion
         $stderrTask = $stderrReader.Completion
+        $runtime.stdout=$stdoutReader;$runtime.stderr=$stderrReader
         Send-CliPublicDiagnostic 'START'
         $inputDeadline = [Math]::Min($DeadlineUnixMs, [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 30000)
         # Write bytes directly: no StreamWriter buffer/late synchronous flush
@@ -125,6 +131,7 @@ function Invoke-CliWithTimeout {
         $inputBytes = [Text.UTF8Encoding]::new($false).GetBytes($StdinText)
         if ($DeadlineUnixMs -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { throw 'EXECUTION_TIMEOUT: CLI deadline exhausted before stdin write.' }
         $inputTask = $process.StandardInput.BaseStream.WriteAsync($inputBytes, 0, $inputBytes.Length, $inputCancellation.Token)
+        $runtime.inputTask=$inputTask
         while ($true) {
             $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             if ($now -ge $DeadlineUnixMs) { throw "EXECUTION_TIMEOUT: $RoleName CLI timed out after $budgetMs milliseconds." }
@@ -142,6 +149,7 @@ function Invoke-CliWithTimeout {
                     catch { throw "STDIN_WRITE_FAILED: CLI did not receive the complete prompt: $($_.Exception.Message)" }
                     $process.StandardInput.Close()
                     $stdinClosed = $true
+                    $runtime.stdinClosed=$true
                 } elseif ($now -ge $inputDeadline) { throw 'STDIN_TIMEOUT: CLI did not consume the prompt.' }
             }
             # A finite batch prevents an always-ready stream starving input or

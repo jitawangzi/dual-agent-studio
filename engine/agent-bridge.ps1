@@ -55,6 +55,7 @@ try {
     if ($request.ContainsKey('wholeChangeReview')) {
         if ($request.wholeChangeReview -isnot [bool]) { throw 'INVALID_WHOLE_REVIEW_REQUEST' }
         $arguments.WholeChangeReview=$request.wholeChangeReview
+        if ($request.ContainsKey('wholeChangeIds')) { $arguments.WholeChangeIds=@($request.wholeChangeIds) }
     }
     $answer = Invoke-AgentText @arguments
     if (Get-Variable StudioAgyPublicProof -Scope Script -ErrorAction SilentlyContinue) {

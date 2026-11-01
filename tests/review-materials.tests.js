@@ -255,7 +255,7 @@ test('unchanged local dependencies, related tests, Java same-package/import/stat
     write(f,'src/test/resources/case.json','{"value":1}\n');
     const before=await M.manifest(f.workspace);
     write(f,'app.js',"module.exports=require('./lib/helper');\n");
-    write(f,'src/main/java/com/acme/Service.java','package com.acme; import com.acme.Helper; import static com.util.Numbers.ONE; public class Service { Helper h; Value v; }\n');
+    write(f,'src/main/java/com/acme/Service.java','package com.acme; import com.acme.Helper; import static com.util.Numbers.ONE; public class Service { Helper h; Value v; int number=ONE; }\n');
     const result=await prepare(f,{before}); assert.equal(result.manifest.complete,true,JSON.stringify(result.manifest.gaps));
     const actual=rows(result.prompt).map(r=>r.path);
     for(const file of ['lib/helper.js','tests/strange.test.js','src/main/java/com/acme/Helper.java','src/main/java/com/acme/Value.java','src/main/java/com/util/Numbers.java','src/test/java/com/acme/ServiceTest.java','src/test/resources/case.json']) assert(actual.includes(file),file);
@@ -415,7 +415,7 @@ test('Java source log packages and enclosing nested/static types resolve without
     const f=createFixture(t),entry='game/src/main/java/cn/game/games/Payment.java';
     const logger='game/src/main/java/cn/game/games/core/log/GameLogger.java',type='util/src/main/java/cn/game/util/log/LoggerType.java';
     const reward='protocol/src/main/java/cn/game/protocol/protobuf/RewardMsg.java',registry='core/src/main/java/cn/game/core/base/VirtualServerRegistry.java';
-    write(f,entry,'package cn.game.games; import cn.game.games.core.log.GameLogger; import cn.game.util.log.LoggerType; import cn.game.protocol.protobuf.RewardMsg.RewardInfo; import cn.game.core.base.VirtualServerRegistry.VirtualServerView; import static cn.game.protocol.protobuf.RewardMsg.RewardInfo.DEFAULT; import static cn.game.core.base.VirtualServerRegistry.VirtualServerView.*; class Payment {}');
+    write(f,entry,'package cn.game.games; import cn.game.games.core.log.GameLogger; import cn.game.util.log.LoggerType; import cn.game.protocol.protobuf.RewardMsg.RewardInfo; import cn.game.core.base.VirtualServerRegistry.VirtualServerView; import static cn.game.protocol.protobuf.RewardMsg.RewardInfo.DEFAULT; import static cn.game.core.base.VirtualServerRegistry.VirtualServerView.*; class Payment { GameLogger logger; LoggerType type; RewardInfo reward=DEFAULT; VirtualServerView view; }');
     for(const p of [logger,type,reward,registry])write(f,p,'class Source {}');
     for(const p of ['logs/leak.java','game/log/leak.java','game/src/main/java/cn/game/log/runtime/leak.java','game/src/main/java/cn/game/ownership/leak.java','game/src/main/java/cn/game/log/secrets/Leak.java'])write(f,p,'RUNTIME_SENTINEL');
     const m=await prepare(f,{config:{paths:[entry]}});
@@ -429,11 +429,11 @@ test('Java source log packages and enclosing nested/static types resolve without
 
 test('direct critical context and fixtures stay complete; deeper Java source and broad test-helper graphs form an explicit supplement frontier',async t=>{
     const f=createFixture(t),entry='game/src/main/java/cn/game/Payment.java',direct='game/src/main/java/cn/game/Store.java',deeper='game/src/main/java/cn/game/Database.java',test='game/src/test/java/cn/game/PaymentIT.java',helper='game/src/test/java/cn/game/TestBarrel.java';
-    write(f,entry,'package cn.game; import cn.game.Store; class Payment {}');
-    write(f,direct,'package cn.game; import cn.game.Database; class Store { void load() { getResourceAsStream("/schema.sql"); } }');
+    write(f,entry,'package cn.game; import cn.game.Store; class Payment { Store store; }');
+    write(f,direct,'package cn.game; import cn.game.Database; class Store { Database database; void load() { getResourceAsStream("/schema.sql"); } }');
     write(f,deeper,'package cn.game; class Database {}');
-    write(f,test,'package cn.game; import cn.game.TestBarrel; class PaymentIT {}');
-    write(f,helper,'package cn.game; '+Array.from({length:20},(_,i)=>'import cn.game.unrelated.Module'+i+';').join(' ')+'class TestBarrel {}');
+    write(f,test,'package cn.game; import cn.game.TestBarrel; class PaymentIT { TestBarrel helper; }');
+    write(f,helper,'package cn.game; '+Array.from({length:20},(_,i)=>'import cn.game.unrelated.Module'+i+';').join(' ')+'class TestBarrel {'+Array.from({length:20},(_,i)=>' Module'+i+' member'+i+';').join('')+'}');
     for(let i=0;i<20;i++)write(f,'other/src/main/java/cn/game/unrelated/Module'+i+'.java','package cn.game.unrelated; class Module'+i+' {}');
     write(f,'game/src/test/resources/schema.sql','select 1;');
     let m=await prepare(f,{config:{paths:[entry,test]}});
@@ -516,10 +516,10 @@ test('resource pipeline distinguishes computed prefixes and deployment configura
 test('unchanged protoc context has hashed contract provenance; changed or explicit generated Java and proto remain mandatory',async t=>{
     const f=createFixture(t),file='src/main/java/task/Service.java',generated='protocol/src/main/java/contracts/MailMsg.java',proto='protocol/src/main/proto/MailMsg.proto';
     const generatedText='// Generated by the protocol buffer compiler.  DO NOT EDIT!\r\n// source: MailMsg.proto\r\npackage contracts;\r\nclass MailMsg {\n'+('  int value;\n'.repeat(8000))+'}\r\n';
-    write(f,file,'package task; import contracts.MailMsg; class Service {}');write(f,generated,generatedText);
+    write(f,file,'package task; import contracts.MailMsg; class Service { MailMsg message; }');write(f,generated,generatedText);
     write(f,proto,'syntax = "proto3";\nmessage Mail {}\n');
     const before=await M.manifest(f.workspace);
-    write(f,file,'package task; import contracts.MailMsg; class Service { int changed; }');
+    write(f,file,'package task; import contracts.MailMsg; class Service { MailMsg message; int changed; }');
     let m=await prepare(f,{before,config:{paths:[file]}});assert(m.manifest.complete);
     assert(!m.manifest.files.some(f=>f.path===generated));
     const frontier=m.manifest.contextFrontier.find(r=>r.to===generated);

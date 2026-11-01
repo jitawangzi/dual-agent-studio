@@ -14,6 +14,14 @@ const catalog = { engineSeriesRules: { codex: ['gpt'], claude: ['claude'] }, ser
     { id: 'gpt', models: [{ id: 'test-gpt', efforts: [{value:'high'}, {value:'medium'}] }] },
     { id: 'claude', models: [{ id: 'test-claude', efforts: [{value:'16384'}] }] }
 ] };
+test('Codex ultra is available only on models and providers that support it', () => {
+    const actual = require('../models-config.json');
+    const providers = auditCapabilities(actual).providers;
+    const model = (provider, id) => providers.find(p => p.id === provider).models.find(m => m.id === id);
+    assert(model('codex', 'gpt-6.1-sol').efforts.some(e => e.value === 'ultra'));
+    assert(!model('codex', 'gpt-6-luna').efforts.some(e => e.value === 'ultra'));
+    assert(!model('copilot', 'gpt-6.1-sol').efforts.some(e => e.value === 'ultra'));
+});
 function fixture(t) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-audit-'));
     const workspace = path.join(root, 'project'); fs.mkdirSync(workspace);

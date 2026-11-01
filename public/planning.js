@@ -183,7 +183,7 @@
     $('planningLaunch').onclick=()=>act(async()=>{const id=record?.id,plan=await request('/api/plans/'+record.planId);if(record?.id!==id||plan.workspaceRoot.toLowerCase()!==ws().toLowerCase())throw new Error('工程已切换，请重新选择讨论记录。');
       await startLoop({mode:'plan',planId:plan.id,approvalId:plan.approval.id,taskPrompt:plan.finalPlan,scope:record.scope,feature:record.feature});});
     $('planningRefine').onclick=()=>start(true);
-    try{capabilities=await request('/api/audit-capabilities');let saved;try{saved=JSON.parse(localStorage.getItem('studio_planning_team'));}catch{}
+    try{capabilities=await request('/api/planning-capabilities');let saved;try{saved=JSON.parse(localStorage.getItem('studio_planning_team'));}catch{}
       team=Array.isArray(saved)&&saved.length>=2?saved.slice(0,6).map(m=>({...m,provider:capabilities.providers.some(p=>p.id===m.provider)?m.provider:'codex'})):
         [{name:'架构与实现',provider:'codex',model:'',reasoningEffort:'',prompt:'先核对真实实现与限制，提出边界明确、改动适度的方案。',scope:''},{name:'质量与验收',provider:'claude',model:'',reasoningEffort:'',prompt:'关注业务遗漏、失败路径、方案代价和可验证的验收条件。保留分歧。',scope:''}];
       $('planningHint').textContent='2–6 位成员，最多 3 位并行。第一位先调查工程，随后独立提案、互相质询；存在分歧时由你拍板。可补充意见再开一版讨论。Mock 仅演示流程。';renderTeam();await refresh();

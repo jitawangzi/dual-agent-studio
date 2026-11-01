@@ -27,6 +27,10 @@ namespace DualAgentStudio {
         public Task Completion { get; private set; }
         public bool Eof { get { return eof; } }
         public bool HasLines { get { return consumed < published; } }
+        // Counts only; never expose buffered native text through diagnostics.
+        public int TotalChars { get { return Volatile.Read(ref length); } }
+        public int PublishedChars { get { return published; } }
+        public int ConsumedChars { get { return consumed; } }
         public string Text { get { return new string(text, 0, length); } } // after Completion
         public CliPipeReader(StreamReader reader, bool lines) : this(reader, lines, false) { }
         public CliPipeReader(StreamReader reader, bool lines, bool codexJson,

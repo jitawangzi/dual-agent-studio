@@ -1,10 +1,17 @@
 # Shared formatting aid only. Source/receipt/evidence validation stays in the caller.
 function Get-AgyReviewOutput {
-    param([string]$Kind = 'review')
+    param([string]$Kind = 'review', [string[]]$WholeChangeIds)
     if ($Kind -cnotin @('review', 'targeted', 'whole')) { throw 'INVALID_AGY_REVIEW_SCHEMA: Unknown review output kind.' }
     $catalogPath = Join-Path $PSScriptRoot 'agy-review-output.json'
     $bytes = [IO.File]::ReadAllBytes($catalogPath)
     $catalog = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json -AsHashtable
+    if ($null -ne $WholeChangeIds) {
+        if ($Kind -cne 'whole') { throw 'INVALID_WHOLE_CHANGE_IDS' }
+        for ($i=0; $i -lt $WholeChangeIds.Count; $i++) { if ($WholeChangeIds[$i] -cne ('change-'+($i+1))) { throw 'INVALID_WHOLE_CHANGE_IDS' } }
+        $changes=$catalog.whole.properties.changeReviews
+        $changes.minItems=$WholeChangeIds.Count; $changes.maxItems=$WholeChangeIds.Count
+        if ($WholeChangeIds.Count) { $changes.items.properties.id.enum=@($WholeChangeIds) }
+    }
     # One native conversation legitimately moves from targeted verification to
     # overall review. Bind the schema family; part identities also bind the kind.
     $hasher = [Security.Cryptography.SHA256]::Create()

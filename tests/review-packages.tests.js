@@ -19,9 +19,9 @@ function broadFramework(f) {
     const roots=[];
     for(let i=0;i<21;i++) {
         const file=`src/main/java/task/Root${i}.java`;roots.push(file);
-        write(f,file,'package task; '+Array.from({length:i===0?153:0},(_,j)=>`import context.Helper${j};`).join('\n')+'\nclass Root'+i+' {}\n');
+        write(f,file,'package task; '+Array.from({length:i===0?153:0},(_,j)=>`import context.Helper${j};`).join('\n')+'\nclass Root'+i+' {'+Array.from({length:i===0?153:0},(_,j)=>` Helper${j} member${j};`).join('')+'}\n');
     }
-    for(let i=0;i<153;i++)write(f,`src/main/java/context/Helper${i}.java`,'package context; '+Array.from({length:i===0?650:0},(_,j)=>`import deep.Leaf${j};`).join('\n')+'\nclass Helper'+i+' {}\n');
+    for(let i=0;i<153;i++)write(f,`src/main/java/context/Helper${i}.java`,'package context; '+Array.from({length:i===0?650:0},(_,j)=>`import deep.Leaf${j};`).join('\n')+'\nclass Helper'+i+' {'+Array.from({length:i===0?650:0},(_,j)=>` Leaf${j} member${j};`).join('')+'}\n');
     for(let i=0;i<650;i++)write(f,`src/main/java/deep/Leaf${i}.java`,'package deep; class Leaf'+i+' {}\n');
     return roots;
 }

@@ -76,7 +76,7 @@ test('exhausted durable wall budget parks attention and cannot be renewed by a r
 });
 test('uncertain cleanup, quota/schema failures, user stop, developer phases and legacy configs never auto recover',()=>{
     const run={status:'FAILED',mode:'audit',phase:'REVIEW',config:{reviewProvider:'antigravity',reviewContexts:{maxParts:1},reviewLiveness:{autoRecover:true}},lastCallCleanupVerified:true,error:'CLI_IDLE_TIMEOUT'};
-    assert(eligible(run));for(const changed of [{lastCallCleanupVerified:false},{error:'QUOTA_EXCEEDED'},{error:'INVALID_AGY_REVIEW_SCHEMA'},{phase:'DEV'},{status:'STOPPED'},{mode:'direct'},{config:{...run.config,reviewLiveness:undefined}}])assert(!eligible({...run,...changed}));
+    assert(eligible(run));for(const changed of [{lastCallCleanupVerified:false},{error:'CLI_COMPLETION_EXIT_TIMEOUT'},{error:'QUOTA_EXCEEDED'},{error:'INVALID_AGY_REVIEW_SCHEMA'},{phase:'DEV'},{status:'STOPPED'},{mode:'direct'},{config:{...run.config,reviewLiveness:undefined}}])assert(!eligible({...run,...changed}));
     assert(!eligible(run,{aborted:true}));
 });
 for(const drift of ['source','gate','model','schema','session','budget','deadline','cancel'])test(`automatic recovery rechecks ${drift} and sends no duplicate calls`,async t=>{
@@ -103,14 +103,15 @@ test('crash between failure and recovery never auto replays ambiguous calls; leg
     assert.equal(recovered.callLedger.attempts[0].status,'TIMED_OUT');assert.equal(f.counts().attempts,1);
     recovered.status='STOPPED';recovered.idleRecovery.state='PENDING';f.store.save('runs',recovered);f.w.recover();assert.equal(f.store.read('runs',saved.id).status,'STOPPED');
 });
-test('real owned AGY fixture terminal without exit is failed, retained, cleaned and read-only rereview succeeds',async t=>{
+test('real owned AGY fixture terminal without exit is retained and cleaned without a full-review retry',async t=>{
     const f=contextFixture(t),file=path.join(f.root,'agy.ps1'),original=fs.readFileSync(file,'utf8');
     fs.writeFileSync(file,original+'\nif($cfg.hangAfterTerminal){while($true){Start-Sleep -Milliseconds 100}}\n');f.set({hangAfterTerminal:true});
     let recovered=false;f.w.emit=(type,run)=>{if(type==='run_update'&&!recovered&&run.idleRecovery?.state==='PENDING'){recovered=true;f.set({});}};
     const run=f.w.create({...f.config,reviewMaterials:{paths:['app.js']},reviewLiveness:{idleSeconds:30,startupGraceSeconds:10,postTerminalExitSeconds:1}});
-    const saved=await finish(f.w,run);assert.equal(saved.status,'APPROVED',saved.error);assert(recovered);
-    assert.equal(saved.reviewRestarts,1);assert.equal(saved.callLedger.attempts[0].errorCode,'CLI_COMPLETION_EXIT_TIMEOUT');
-    assert.deepEqual(f.counts(),{gates:1,dev:0});assert.equal(saved.reviewEpochHistory[0].progress.parts.length,0);
+    const saved=await finish(f.w,run);assert.equal(saved.status,'FAILED',saved.error);assert.equal(recovered,false);
+    assert.equal(saved.reviewRestarts,undefined);assert.equal(saved.callLedger.attempts[0].errorCode,'CLI_COMPLETION_EXIT_TIMEOUT');
+    assert.equal(saved.callLedger.attempts.length,1);assert.equal(saved.reviewEpochHistory?.length||0,0);
+    assert.deepEqual(f.counts(),{gates:1,dev:0});assert.equal(saved.materialReviewProgress.parts.length,0);
     const diagnostics=fs.readdirSync(path.dirname(f.store.file('runs',saved.id))).filter(n=>n.endsWith('.diagnostic.json')).map(n=>JSON.parse(fs.readFileSync(f.store.file('runs',saved.id,n))));
     assert(diagnostics.some(d=>d.status==='FAILED'&&d.terminalReceived&&d.runnerCleanupComplete));
 });

@@ -5,6 +5,8 @@ const fs=require('fs'),path=require('path'),crypto=require('crypto');
 const {spawnSync}=require('child_process');
 const {hash}=require('./run-store');
 const MODE='whole-workspace-change', VERSION=1;
+// Closed catalog: an inaccessible artifact can never be configured as accepted.
+const ENVIRONMENT_LIMITATIONS=['Owned loopback tests do not establish deployed E2E behavior','Microbenchmarks do not establish production SLA'];
 const posix=s=>s.replace(/\\/g,'/');
 const key=s=>process.platform==='win32'?s.toLowerCase():s;
 function command(root,args,ok=[0],input) {
@@ -46,7 +48,7 @@ function blob(directory,bytes) {
     else if(hash(fs.readFileSync(file))!==sha256)throw Error('WHOLE_REVIEW_BLOB_DRIFT');
     return {sha256,bytes:bytes.length};
 }
-function capture(workspace,repositories,directory,ownership=[]) {
+function capture(workspace,repositories,directory,ownership=[],stageReceipt) {
     if(!Array.isArray(ownership)||ownership.some(e=>!e||typeof e.root!=='string'||typeof e.path!=='string'))throw Error('INVALID_TASK_OWNERSHIP');
     const roots=discover(workspace,repositories),result={version:VERSION,workspace,roots:[]};
     for(const root of roots){
@@ -78,19 +80,20 @@ function capture(workspace,repositories,directory,ownership=[]) {
         const listing=command(root,['ls-files','--cached','--others','--exclude-standard','-z']).toString('utf8').split('\0').filter(Boolean);
         for(const entry of ownership.filter(e=>key(path.resolve(e.root))===key(root))){safePath(root,entry.path);listing.push(entry.path);}
         for(const relative of [...new Set(listing)].sort()){
+            if(roots.some(r=>key(r)===key(path.resolve(root,relative))))continue; // Bound nested repositories have their own frozen inventory, including gitlinks.
             if(/^(\.studio|\.ai-workspace)(\/|$)/.test(relative)){
                 if(index.some(e=>e.path===relative))throw Error('WHOLE_REVIEW_TRACKED_INTERNAL_ARTIFACT: '+relative);
                 continue;
             }
-            if(roots.some(r=>key(r)===key(path.resolve(root,relative))))continue; // Git lists untracked nested repos with a trailing slash
             const absolute=safePath(root,relative);
+            if(!index.some(e=>e.path===relative)&&!ownership.some(e=>key(path.resolve(e.root))===key(root)&&e.path===relative)&&require('./whole-review-stage').ownedUntracked(absolute,stageReceipt))continue;
             let stat;try{stat=fs.lstatSync(absolute);}catch(e){if(e.code==='ENOENT')continue;throw e;}
             if(stat.isDirectory())throw Error('WHOLE_REVIEW_UNBOUND_DIRECTORY: '+absolute);
             const link=stat.isSymbolicLink();
             worktree.push({path:relative,kind:link?'symlink':'file',mode:link?'120000':(stat.mode&0o111?'100755':'100644'),...blob(directory,link?Buffer.from(fs.readlinkSync(absolute)):fs.readFileSync(absolute))});
         }
         index.sort((a,b)=>a.path.localeCompare(b.path));
-        result.roots.push({root,head,index,worktree,status:status.toString('base64'),indexBackup});
+        result.roots.push({root,head,index,worktree,status:require('./whole-review-stage').sourceStatus(status,root,stageReceipt).toString('base64'),indexBackup});
     }
     // Freeze even the raw index, including stat cache. All our Git reads disable
     // optional locks; reviewer-triggered refreshes must not evade the freeze.
@@ -100,7 +103,7 @@ function capture(workspace,repositories,directory,ownership=[]) {
 function write(directory,name,value){const file=path.join(directory,name);fs.writeFileSync(file,JSON.stringify(value,null,2));return {artifact:name,digest:hash(fs.readFileSync(file))};}
 function read(directory,ref){if(!ref||path.basename(ref.artifact)!==ref.artifact)throw Error('WHOLE_REVIEW_BASELINE_MISSING');const bytes=fs.readFileSync(path.join(directory,ref.artifact));if(hash(bytes)!==ref.digest)throw Error('WHOLE_REVIEW_ARTIFACT_DRIFT');return JSON.parse(bytes);}
 function taskBinding(run){return hash(JSON.stringify({workspace:run.workspaceRoot,repositories:run.config.reviewRepositories,ownership:run.config.taskOwnership,task:run.taskPrompt,scope:run.config.scope,criteria:run.acceptanceCriteria,command:run.config.verifyCommand,provider:run.config.reviewProvider,model:run.config.reviewModel,effort:run.config.reviewReasoningEffort}));}
-function stableCapture(run,directory){const a=capture(run.workspaceRoot,run.config.reviewRepositories,directory,run.config.taskOwnership),b=capture(run.workspaceRoot,run.config.reviewRepositories,directory,run.config.taskOwnership);if(a.identity!==b.identity)throw Error('WHOLE_REVIEW_SOURCE_DRIFT_DURING_CAPTURE');return a;}
+function stableCapture(run,directory){const a=capture(run.workspaceRoot,run.config.reviewRepositories,directory,run.config.taskOwnership,run.wholeReviewStages),b=capture(run.workspaceRoot,run.config.reviewRepositories,directory,run.config.taskOwnership,run.wholeReviewStages);if(a.identity!==b.identity)throw Error('WHOLE_REVIEW_SOURCE_DRIFT_DURING_CAPTURE');return a;}
 function baseline(run,directory) {
     if(run.wholeTaskBaseline)return read(directory,run.wholeTaskBaseline);
     if(run.continuation||run.history?.length||run.currentDevSubmission)throw Error('WHOLE_REVIEW_BASELINE_AMBIGUOUS');
@@ -172,7 +175,7 @@ function prepare(run,directory,current) {
     const ref=write(directory,prefix+'.json',manifest);
     return {manifest,ref,current};
 }
-function binding(run){return hash(JSON.stringify({config:run.config,task:run.taskPrompt,approval:run.approval,criteria:run.acceptanceCriteria,decisions:run.decisions,gate:run.testGate,baseline:run.wholeTaskBaseline,session:run.reviewSessionId,bugs:run.bugs,schema:require('./agy-review-output').reviewOutput('whole').policy}));}
+function binding(run){return hash(JSON.stringify({config:run.config,task:run.taskPrompt,approval:run.approval,criteria:run.acceptanceCriteria,decisions:run.decisions,gate:run.testGate,baseline:run.wholeTaskBaseline,session:run.reviewSessionId,bugs:run.bugs,schema:require('./agy-review-output').reviewOutput('whole').policy,stages:run.wholeReviewStages}));}
 function validate(report,material,run) {
     if(!report||report.reviewMode!==MODE||report.scopeIdentity!==material.ref.digest||!['APPROVED','REJECTED','NEEDS_DECISION'].includes(report.verdict)||typeof report.scopeComplete!=='boolean'||typeof report.acceptanceComplete!=='boolean'||typeof report.summary!=='string'||!report.summary.trim()||!Array.isArray(report.issues)||!Array.isArray(report.verifications)||!Array.isArray(report.coverage)||!report.coverage.length||!Array.isArray(report.limitations)||!Array.isArray(report.changeReviews)||typeof report.crossFileAnalysis!=='string'||!report.crossFileAnalysis.trim())throw Error('INVALID_WHOLE_REVIEW_SCHEMA');
     if(['materialPart','reconciliation','checkpointAcknowledgement'].some(k=>Object.hasOwn(report,k)))throw Error('INVALID_WHOLE_REVIEW_SEGMENTED_OUTPUT');
@@ -183,8 +186,11 @@ function validate(report,material,run) {
     if(ids.size!==material.manifest.changes.length)throw Error('WHOLE_REVIEW_SCOPE_INCOMPLETE');
     const pending=run.bugs.filter(b=>b.status!=='VERIFIED_CLOSED');
     for(const bug of pending)if(!report.issues.some(i=>i.id===bug.id)&&!report.verifications.some(v=>v.id===bug.id))throw Error('WHOLE_REVIEW_UNRESOLVED_ISSUE_OMITTED');
-    if(!report.scopeComplete||report.changeReviews.some(c=>c.status!=='CHECKED'))throw Error('WHOLE_REVIEW_SCOPE_INCOMPLETE');
-    if(report.verdict==='APPROVED'&&(!report.acceptanceComplete||report.limitations.length||report.issues.length))throw Error('WHOLE_REVIEW_APPROVAL_CONTRADICTORY');
+    if(!Object.hasOwn(report,'acceptedLimitations')||!Array.isArray(report.acceptedLimitations))throw Error('INVALID_WHOLE_REVIEW_SCHEMA: explicit acceptedLimitations required');
+    if(new Set(report.acceptedLimitations).size!==report.acceptedLimitations.length||report.acceptedLimitations.some(s=>!ENVIRONMENT_LIMITATIONS.includes(s)||!run.config.acceptedReviewLimitations?.includes(s)||!report.limitations.includes(s)))throw Error('WHOLE_REVIEW_UNACCEPTED_LIMITATION');
+    if(report.scopeComplete&&report.changeReviews.some(c=>c.status==='BLOCKED'))throw Error('WHOLE_REVIEW_BLOCKED_SCOPE_CONTRADICTORY');
+    if((!report.scopeComplete||report.changeReviews.some(c=>c.status!=='CHECKED'))&&report.verdict!=='NEEDS_DECISION')throw Error('WHOLE_REVIEW_SCOPE_INCOMPLETE');
+    if(report.verdict==='APPROVED'&&(!report.acceptanceComplete||report.limitations.some(s=>!(report.acceptedLimitations||[]).includes(s))||report.issues.length))throw Error('WHOLE_REVIEW_APPROVAL_CONTRADICTORY');
     return report;
 }
 function prompt(run,material,directory) {
@@ -198,11 +204,15 @@ Human decisions: ${JSON.stringify(run.decisions||[])}
 Task manifest (read ENTIRE JSON, full change inventory and baseline/current file inventories): ${path.join(directory,material.ref.artifact)}
 Exact task delta (read ENTIRE diff, ALL index and worktree entries): ${path.join(directory,material.manifest.diff.artifact)}
 Each diff block maps to a root, path and plane. ADD/DELETE/mode/rename candidates are explicit in the manifest even when byte diff is empty. Baseline/current complete bytes are in ${path.join(directory,'blobs')} by sha256. Read source at the listed real roots plus relevant tests, specifications and context. Do not recursively expand the entire repository into your prompt. git diff HEAD alone includes prior dirt and omits new files; use captured task delta as authority. A hash proves identity only, never understanding. All task changes remain in scope after fixes, including unresolved prior findings.
+Exact canonical IDs: read inventory.json beside the task manifest. Use each changes[].id exactly once; never invent root:path:plane aliases, both planes, or entries absent from changes.
+Git reads: use ONLY node "${path.join(directory,'git-read.js')}" <repository-number> <operation>. Read git-read.json for the numbered real repository roots. Operations are status, diff (worktree), staged (complete cached delta), entries. This invocation-local helper explicitly selects a byte-exact index snapshot for EACH repository and disables optional locks; it does not depend on AGY tool environment inheritance. Never invoke Git directly, refresh/update an index, change routing/environment, or edit the helper/snapshots. The captured task delta remains authoritative. A denied helper/material read is blocking; do not bypass it. Original indexes and snapshots remain frozen; this is not an OS write sandbox.
+Accepted environment limitations (only these exact strings may be acknowledged in acceptedLimitations; required unreadable material is always blocking): ${JSON.stringify(run.config.acceptedReviewLimitations||[])}
+Always return acceptedLimitations explicitly, including [] when none are acknowledged. Acknowledge only configured exact strings also retained in limitations; never infer acknowledgement or convert an unreadable/blocked artifact into an accepted environment limitation.
 Latest test evidence: ${JSON.stringify({...run.testGate,output:undefined})}
 Read actual gate artifact in full: ${path.join(directory,run.testGate.artifact)}
 Native provider/model/effort requested: ${run.config.reviewProvider}/${run.config.reviewModel}/${run.config.reviewReasoningEffort}.
-Permissions: invocation uses AGY plan mode; it has no independently verified OS write sandbox. Do not write. Source/config/gate drift fails approval. Record actual evidence limitations; do not equate passing gate with correctness. Binary/generated or unreadable changes need honest validation constraints. If full scope cannot be reviewed, report scopeComplete:false and limitations. Never truncate and approve.
-Return ONLY one complete JSON object matching whole schema: {reviewMode:"${MODE}",scopeIdentity:"${material.ref.digest}",verdict:"APPROVED|REJECTED|NEEDS_DECISION",summary,scopeComplete,acceptanceComplete,coverage:["actual files/checks"],changeReviews:[{id:"exact change ID",status:"CHECKED|BLOCKED",evidence:"specific review evidence; not a hash receipt"}],crossFileAnalysis:"behavior across changed files and relevant callers",limitations:[],issues:[],verifications:[],acceptanceChecks:[]}.
+Permissions: invocation uses AGY plan mode; it has no independently verified OS write sandbox. Do not write. Source/config/gate drift fails approval. Record actual evidence limitations; do not equate passing gate with correctness. Binary/generated or unreadable changes need honest validation constraints. If full scope cannot be reviewed, report scopeComplete:false, verdict:NEEDS_DECISION and limitations. Never truncate and approve.
+Return ONLY one complete JSON object matching whole schema: {reviewMode:"${MODE}",scopeIdentity:"${material.ref.digest}",verdict:"APPROVED|REJECTED|NEEDS_DECISION",summary,scopeComplete,acceptanceComplete,coverage:["actual files/checks"],changeReviews:[{id:"exact change ID",status:"CHECKED|BLOCKED",evidence:"specific review evidence; not a hash receipt"}],crossFileAnalysis:"behavior across changed files and relevant callers",limitations:[],acceptedLimitations:[],issues:[],verifications:[],acceptanceChecks:[]}.
 APPROVED requires the complete final task scope, every change checked, all criteria satisfied and no unresolved evidence gaps. No part receipts or pagination attestations. Stop after the final response; SUCCESS still requires actual native exit0, stdout EOF and stderr EOF.`;
 }
-module.exports={MODE,VERSION,command,discover,capture,stableCapture,baseline,inventory,prepare,read,binding,taskBinding,validate,prompt};
+module.exports={MODE,VERSION,ENVIRONMENT_LIMITATIONS,command,discover,capture,stableCapture,baseline,inventory,prepare,read,binding,taskBinding,validate,prompt};

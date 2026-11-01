@@ -3,7 +3,8 @@
 const fs=require('fs'),path=require('path'),crypto=require('crypto');
 const {hash,now}=require('./run-store');
 const {reviewOutput}=require('./agy-review-output.js');
-const VERSION=3,MAX_RESTARTS=2,MAX_CAPSULE_CHARS=72000;
+const VERSION=5,MAX_RESTARTS=2,MAX_CAPSULE_CHARS=72000;
+const reconciliation=require('./review-reconciliation');
 const RECEIPT_PREFIX='STUDIO_REVIEW_CONTEXT_V3:';
 const canonical=v=>Array.isArray(v)?v.map(canonical):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().filter(k=>v[k]!==undefined).map(k=>[k,canonical(v[k])])):v;
 const digest=v=>hash(JSON.stringify(canonical(v))??'undefined');
@@ -51,10 +52,10 @@ function open(w,run,material,targeted) {
         // No cross-native adoption of a legacy partial prefix.
         if(run.materialReviewProgress?.parts?.length&&!run.reviewEpoch)throw Error('REVIEW_CONTEXT_RESTART_REQUIRED: Legacy receipts need an explicit whole-review restart.');
         const groups=Math.ceil(material.parts.length/opt.maxParts);
-        const maxCalls=(material.parts.length+(groups>1?groups:0))*(1+(run.config.reviewOutputCorrections??1));
+        const maxCalls=reconciliation.maxCalls(material.parts.length,groups,run.config.reviewOutputCorrections??1);
         epoch={version:VERSION,id:crypto.randomUUID(),logicalReviewerId:run.reviewSessionId,round:run.round,phase:run.phase,
             binding:expected,packageId:material.manifest.id,maxParts:opt.maxParts,maxCalls,
-            deadlineUnixMs:Date.now()+Math.min(86400000,maxCalls*run.config.timeoutSeconds*1000),callsUsed:0,contexts:[],state:'OPEN',createdAt:now()};
+            deadlineUnixMs:Date.now()+Math.min(86400000,maxCalls*run.config.timeoutSeconds*1000),callsUsed:0,contexts:[],state:'OPEN',framingProtocol:1,createdAt:now()};
         run.reviewEpoch=epoch;w.save(run,'review_epoch_opened');
     }
     assertBinding(run,epoch,targeted);
@@ -76,12 +77,12 @@ function maintenanceReport(raw,phase,receipt,candidate) {
     if(!Array.isArray(coverage)||coverage.some(s=>typeof s!=='string'))invalid();
     const transport=coverage.filter(s=>s.startsWith('STUDIO_REVIEW_CONTEXT_'));
     const semantic={...raw,coverage:coverage.filter(s=>!s.startsWith('STUDIO_REVIEW_CONTEXT_'))};
-    if(phase==='checkpoint'){
-        if(raw.scopeComplete!==false||raw.acceptanceComplete!==false||raw.verdict!=='REJECTED'||
+    if(phase==='checkpoint'||phase==='partition'){
+        if(raw.scopeComplete!==(phase==='partition')||raw.acceptanceComplete!==false||raw.verdict!==(phase==='partition'?'APPROVED':'REJECTED')||
             !Array.isArray(raw.issues)||raw.issues.length||!Array.isArray(raw.verifications)||raw.verifications.length||
             !Array.isArray(raw.acceptanceChecks)||raw.acceptanceChecks.length||semantic.coverage.length||
             Object.keys(raw).some(k=>!Object.hasOwn(candidate,k)))invalid();
-        if(typeof raw.summary!=='string'||!raw.summary.trim())invalid();
+        if(typeof raw.summary!=='string'||!raw.summary.trim()||phase==='partition'&&raw.summary.length>reconciliation.MAX_JUDGMENT_CHARS)invalid();
     }else if(digest(semantic)!==digest(candidate))invalid();
     if(transport.length>1)invalid();
     if(!transport.length)format();
@@ -100,10 +101,10 @@ function maintenanceReport(raw,phase,receipt,candidate) {
     if(digest(value)!==digest(receipt))invalid();
     return raw;
 }
-async function maintenanceCall(w,run,epoch,context,phase,prompt,accept,assertCurrent,signal) {
-    if(context.maintenance)throw Error('REVIEW_CONTEXT_UNCERTAIN_CALL: Maintenance cannot be automatically replayed.');
+async function maintenanceCall(w,run,epoch,context,phase,prompt,accept,assertCurrent,signal,owner=context) {
+    if(owner.maintenance)throw Error('REVIEW_CONTEXT_UNCERTAIN_CALL: Maintenance cannot be automatically replayed.');
     const limit=run.config.reviewOutputCorrections??1;
-    const recovery=context.maintenance={phase,deadlineUnixMs:Math.min(epoch.deadlineUnixMs,Date.now()+w.executionTimeout(run)),
+    const recovery=owner.maintenance={phase,deadlineUnixMs:Math.min(epoch.deadlineUnixMs,Date.now()+w.executionTimeout(run)),
         correctionsUsed:0,failures:[],state:'INITIAL'};
     const assertReceipts=()=>{
         if(hash(fs.readFileSync(w.store.file('runs',run.id,context.capsule.artifact)))!==context.capsule.digest)throw Error('REVIEW_CONTEXT_CHECKPOINT_DIGEST_MISMATCH');
@@ -119,7 +120,7 @@ async function maintenanceCall(w,run,epoch,context,phase,prompt,accept,assertCur
         assertReceipts();
         if(context.nativeId)native(w,run,context);
         if(Date.now()>=recovery.deadlineUnixMs)throw Error('REVIEW_CONTEXT_MAINTENANCE_DEADLINE_EXHAUSTED');
-        reserve(w,run,epoch,context,phase==='checkpoint'?'checkpoint':'attestation');
+        reserve(w,run,epoch,context,phase==='checkpoint'?'checkpoint':phase==='partition'?'partition':'attestation');
         const call={context,sessionId:context.sessionId,requireSessionContinuation:!!context.nativeId,
             deadlineUnixMs:recovery.deadlineUnixMs,maintenance:true};
         try{
@@ -183,28 +184,36 @@ function compact(value) {
     return {encoding:'Every {$string:n} means strings[n], recursively. All other values are literal public data.',strings,data:encode(value)};
 }
 function view(r) {
-    // Summarize ONLY benign CHECKED prose. Keep every public finding, summary,
-    // limitation, dissent and bug/acceptance observation in full. Digests bind
-    // omitted coverage prose, never assert that this model re-read its source.
-    return {...Object.fromEntries(['summary','verdict','scopeComplete','acceptanceComplete','issues','verifications','acceptanceChecks','supplementalPaths'].filter(k=>r[k]!==undefined).map(k=>[k,clone(r[k])])),
-        coverage:{count:r.coverage?.length||0,
-            checkedColumns:['target','status','limitations'],
-            details:(r.coverageDetails||[]).map(d=>d.status==='CHECKED'?[d.target,d.status,d.limitations]:clone(d))}};
+    // Even CHECKED prose can contain a limitation. No semantic observations are
+    // replaced by hashes, counts or a coordinator-authored summary.
+    return clone(r);
 }
-function capsule(w,run,epoch,reports) {
+function validateReports(w,run,epoch,reports) {
     const entries=run.materialReviewProgress.parts;
-    if(entries.length!==reports.length)throw Error('REVIEW_CONTEXT_RECEIPTS_INCOMPLETE');
+    if(entries.length!==reports.length||new Set(entries.map(e=>e.id)).size!==entries.length)throw Error('REVIEW_CONTEXT_RECEIPTS_INCOMPLETE');
     entries.forEach(entry=>{
         validateCached(w,run,epoch,entry);
-        if(hash(fs.readFileSync(w.store.file('runs',run.id,entry.artifact)))!==entry.digest)throw Error('MATERIAL_PART_RESPONSE_DIGEST_MISMATCH');
+        const bytes=fs.readFileSync(w.store.file('runs',run.id,entry.artifact));
+        if(hash(bytes)!==entry.digest)throw Error('MATERIAL_PART_RESPONSE_DIGEST_MISMATCH');
     });
+    return entries;
+}
+function capsule(w,run,epoch,reports) {
+    const entries=validateReports(w,run,epoch,reports);
     return {version:VERSION,epochId:epoch.id,binding:epoch.binding,packageId:epoch.packageId,
-        provenance:'Validated public part reports only. CHECKED coverage prose is represented by target/status/limitations and digest; full original reports and exact source/metadata receipts remain immutable ledger artifacts. Summary text, issues, disagreements and all acceptance/bug observations are retained. Digest pointers are NOT source re-reading. Independently reconcile interactions and limitations; request precise safe supplementalPaths for missing source.',
+        provenance:'Complete validated public part reports, including all CHECKED prose, findings, scope, limitations, dissent, acceptance and bug observations. Original reports and exact source/metadata receipts remain immutable ledger artifacts. Digest pointers are NOT source re-reading. Independently reconcile interactions and limitations; request precise safe supplementalPaths for missing source.',
         ledgerDigest:digest(entries),columns:['partId','artifact','artifactSHA256','report'],
         prior:compact(reports.map((r,i)=>[entries[i].id,entries[i].artifact,entries[i].digest,view(r)]))};
 }
+function manifestData(w,run,epoch,reports) {
+    const entries=validateReports(w,run,epoch,reports);
+    return {version:VERSION,receiptOnly:true,epochId:epoch.id,binding:epoch.binding,packageId:epoch.packageId,
+        receiptCount:entries.length,receiptsDigest:digest(entries),coverageDigest:digest(reports.map(r=>({coverage:r.coverage,coverageDetails:r.coverageDetails}))),
+        findingsDigest:digest(reports.map(r=>({summary:r.summary,issues:r.issues,verifications:r.verifications,acceptanceChecks:r.acceptanceChecks}))),
+        findingsCount:reports.reduce((n,r)=>n+(r.issues?.length||0)+(r.verifications?.length||0),0)};
+}
 function checkpointManifest(run,epoch,context,reports) {
-    // Construction follows capsule()/validateCached: counts and hashes bind
+    // Construction follows manifestData()/validateCached: counts and hashes bind
     // already verified evidence. An acknowledgement never claims source reading
     // or transfers model-authored coverage/findings into the authoritative ledger.
     const entries=run.materialReviewProgress.parts;
@@ -214,7 +223,7 @@ function checkpointManifest(run,epoch,context,reports) {
         findingsDigest:digest(reports.map(r=>({summary:r.summary,issues:r.issues,verifications:r.verifications,acceptanceChecks:r.acceptanceChecks}))),
         findingsCount:reports.reduce((n,r)=>n+(r.issues?.length||0)+(r.verifications?.length||0),0)};
 }
-async function prepareCall(w,run,epoch,partId,reports,{attestation=false,signal,assertCurrent=async()=>{}}={}) {
+async function prepareCall(w,run,epoch,partId,reports,{attestation=false,capsuleData,signal,assertCurrent=async()=>{}}={}) {
     assertBinding(run,epoch,epoch.phase==='TARGET_REVIEW');
     if(epoch.pending)throw Error('REVIEW_CONTEXT_UNCERTAIN_CALL: Previous call failed or was interrupted. No automatic replay; use explicit whole-review restart.');
     if(epoch.contexts.at(-1)?.maintenance&&epoch.contexts.at(-1).maintenance.state!=='COMPLETED')throw Error('REVIEW_CONTEXT_UNCERTAIN_CALL: Exhausted or interrupted maintenance requires explicit whole-review restart.');
@@ -223,7 +232,7 @@ async function prepareCall(w,run,epoch,partId,reports,{attestation=false,signal,
     if(!context||attestation&&!context.attestation||!attestation&&context.parts.length>=epoch.maxParts){
         context={generation:epoch.contexts.length+1,sessionId:crypto.randomUUID(),nativeId:null,parts:[],attestation,createdAt:now()};
         if(fs.existsSync(sessionFile(w,run,context.sessionId)))throw Error('REVIEW_CONTEXT_SESSION_EXISTS');
-        const data=capsule(w,run,epoch,reports),bytes=JSON.stringify(data),name=`review-checkpoint-${epoch.id}-${context.generation}.json`;
+        const data=attestation?(capsuleData||capsule(w,run,epoch,reports)):manifestData(w,run,epoch,reports),bytes=JSON.stringify(data),name=`review-checkpoint-${epoch.id}-${context.generation}.json`;
         if(bytes.length>MAX_CAPSULE_CHARS)throw Error('REVIEW_CONTEXT_CHECKPOINT_TOO_LARGE: Normalized public findings/obligations exceed 72000 characters. No truncation or approval. Explicitly partition the review with a separately bounded cross-scope reconciliation; this epoch remains incomplete.');
         fs.writeFileSync(w.store.file('runs',run.id,name),bytes,{flag:'wx'});context.capsule={artifact:name,digest:hash(bytes)};
         epoch.contexts.push(context);
@@ -259,14 +268,44 @@ function completeCall(w,run,epoch,call,partId) {
     native(w,run,call.context);
     const attempt=run.callLedger.attempts.at(-1);
     if(attempt.status!=='COMPLETED'||attempt.sessionId!==call.sessionId)throw Error('REVIEW_CONTEXT_CALL_NOT_ACCEPTED');
+    if(call.sourceFraming){
+        const f=call.sourceFraming;
+        if(!call.context.framing){
+            if(!f.full)throw Error('REVIEW_CONTEXT_FRAMING_MISSING');
+            const bytes=fs.readFileSync(w.store.file('runs',run.id,attempt.promptArtifact));
+            if(hash(bytes)!==f.promptDigest)throw Error('REVIEW_CONTEXT_FRAMING_DIGEST_MISMATCH');
+            call.context.framing={version:1,digest:f.digest,attemptId:attempt.id,partId,promptArtifact:attempt.promptArtifact,promptDigest:f.promptDigest,nativeId:call.context.nativeId};
+        }else validateFraming(w,run,call.context,f.digest);
+    }
     const proof={attemptId:attempt.id,sessionId:call.sessionId,nativeId:call.context.nativeId,generation:call.context.generation};
     if(!['attestation','checkpoint'].includes(partId))call.context.parts.push(partId);
     epoch.pending=null;return proof;
+}
+function validateFraming(w,run,context,expected){
+    const f=context.framing,a=run.callLedger?.attempts.find(a=>a.id===f?.attemptId);
+    if(!f||f.version!==1||f.digest!==expected||f.nativeId!==context.nativeId||a?.status!=='COMPLETED'||a.sessionId!==context.sessionId||a.promptArtifact!==f.promptArtifact||a.role!=='review'||a.provider!==run.config.reviewProvider||a.model!==run.config.reviewModel||a.reasoningEffort!==run.config.reviewReasoningEffort)throw Error('REVIEW_CONTEXT_FRAMING_PROVENANCE_INVALID');
+    const bytes=fs.readFileSync(w.store.file('runs',run.id,f.promptArtifact));
+    if(hash(bytes)!==f.promptDigest||!bytes.toString('utf8').split('\n').includes('STABLE_REVIEW_FRAMING_FULL '+JSON.stringify({version:1,digest:expected})))throw Error('REVIEW_CONTEXT_FRAMING_DIGEST_MISMATCH');
+    native(w,run,context);
+}
+function sourcePrompt(w,run,epoch,call,part){
+    assertBinding(run,epoch,epoch.phase==='TARGET_REVIEW');
+    if(part.framing?.version!==1||typeof part.continuationPrompt!=='string')throw Error('REVIEW_CONTEXT_FRAMING_PROTOCOL_CHANGED: Legacy material cannot adopt new framing receipts.');
+    const context=call.context,full=!context.framing;
+    if(!full)validateFraming(w,run,context,part.framing.digest);
+    // A newly opened context always gets the entire original framing, even if a
+    // receipt-only checkpoint has already captured its native conversation ID.
+    const identity={epochId:epoch.id,binding:epoch.binding,generation:context.generation,sessionId:context.sessionId,nativeId:context.nativeId,
+        framingDigest:part.framing.digest,seedAttemptId:context.framing?.attemptId||null};
+    const prompt=(full?part.prompt:part.continuationPrompt)+'\nSOURCE_CONTEXT_BINDING '+JSON.stringify(identity)+'\n';
+    call.sourceFraming={digest:part.framing.digest,full,promptDigest:hash(prompt)};
+    return prompt;
 }
 function validateCached(w,run,epoch,entry) {
     const proof=entry.context,context=epoch.contexts.find(c=>c.generation===proof?.generation);
     const attempt=run.callLedger?.attempts.find(a=>a.id===proof?.attemptId);
     if(!context||context.sessionId!==proof.sessionId||context.nativeId!==proof.nativeId||!context.parts.includes(entry.id)||attempt?.status!=='COMPLETED'||attempt.responseArtifact!==entry.artifact||attempt.promptArtifact!==entry.promptArtifact||attempt.sessionId!==context.sessionId||attempt.role!=='review'||attempt.provider!==run.config.reviewProvider||attempt.model!==run.config.reviewModel||attempt.reasoningEffort!==run.config.reviewReasoningEffort)throw Error('REVIEW_CONTEXT_RECEIPT_PROVENANCE_INVALID');
+    if(epoch.framingProtocol===1)validateFraming(w,run,context,context.framing?.digest);
     if(hash(fs.readFileSync(w.store.file('runs',run.id,context.capsule.artifact)))!==context.capsule.digest)throw Error('REVIEW_CONTEXT_CHECKPOINT_DIGEST_MISMATCH');
     if(context.checkpoint){
         const seed=run.callLedger.attempts.find(a=>a.id===context.checkpoint.attemptId);
@@ -278,7 +317,82 @@ function validateCached(w,run,epoch,entry) {
     }
     native(w,run,context);
 }
+async function partitionedCall(w,run,epoch,reports,assertCurrent,signal) {
+    const entries=validateReports(w,run,epoch,reports);
+    // Use COMPLETE immutable public answers on this path, including CHECKED
+    // prose. No model summary replaces an original finding or limitation.
+    const originals=entries.map(e=>JSON.parse(fs.readFileSync(w.store.file('runs',run.id,e.artifact))));
+    const base=w.reviewPrompt(run,run.testGate.snapshot);
+    const pages=reconciliation.plan(originals,entries,epoch.binding,base.length,run.config.reviewMaterials.maxPromptChars);
+    reconciliation.exactCoverage(pages,entries);
+    const descriptors=pages.map(p=>({ordinal:p.ordinal,partIds:p.partIds,digest:p.digest,chars:p.chars,
+        artifact:`review-reconciliation-${epoch.id}-${p.ordinal}.json`}));
+    const data={...manifestData(w,run,epoch,reports),mode:'PAGED_SAME_NATIVE',pages:descriptors,
+        meaning:'Receipt-only inventory. Every complete public report is separately supplied and reconciled in order in this SAME native conversation. No child approval and no source coverage from digests.'};
+    // Immutable bytes are written once. A resume compares, never overwrites.
+    for(const [i,p] of pages.entries()){
+        const file=w.store.file('runs',run.id,descriptors[i].artifact);
+        if(fs.existsSync(file)){if(hash(fs.readFileSync(file))!==p.digest)throw Error('REVIEW_CONTEXT_PARTITION_DIGEST_MISMATCH');}
+        else fs.writeFileSync(file,p.bytes,{flag:'wx'});
+    }
+    const call=await prepareCall(w,run,epoch,'attestation',reports,{attestation:true,capsuleData:data,signal,assertCurrent});
+    if(hash(JSON.stringify(data))!==call.context.capsule.digest)throw Error('REVIEW_CONTEXT_PARTITION_PLAN_MISMATCH');
+    const context=call.context;context.reconciliationPages||=[];context.partitionCalls||=[];
+    const verifyFiles=async()=>{
+        await assertCurrent();validateReports(w,run,epoch,reports);
+        if(hash(fs.readFileSync(w.store.file('runs',run.id,context.capsule.artifact)))!==context.capsule.digest)throw Error('REVIEW_CONTEXT_CHECKPOINT_DIGEST_MISMATCH');
+        for(const p of descriptors)if(hash(fs.readFileSync(w.store.file('runs',run.id,p.artifact)))!==p.digest)throw Error('REVIEW_CONTEXT_PARTITION_DIGEST_MISMATCH');
+    };
+    if(context.reconciliationPages.length>pages.length||context.partitionCalls.length>pages.length)throw Error('REVIEW_CONTEXT_PARTITION_COVERAGE_INVALID');
+    const judgments=[],validators=[];
+    for(const [i,page] of descriptors.entries()){
+        await verifyFiles();
+        const receipt={epochId:epoch.id,binding:epoch.binding,planDigest:context.capsule.digest,
+            ordinal:i+1,pageDigest:page.digest,partIds:page.partIds,priorPagesDigest:digest(context.reconciliationPages.slice(0,i))};
+        const candidate={scopeComplete:true,acceptanceComplete:false,verdict:'APPROVED',summary:'',coverage:[],issues:[],verifications:[],acceptanceChecks:[]};
+        const accept=text=>{
+            const raw=JSON.parse(text);
+            // A substantive, free-authored reconciliation judgment is required;
+            // any new issue, dissent or request for context blocks the epoch and
+            // remains in the immutable answer. It is NEVER format-corrected away.
+            return maintenanceReport(raw,'partition',receipt,candidate);
+        };
+        const verifyProof=proof=>{
+            const a=run.callLedger.attempts.find(a=>a.id===proof.attemptId);
+            if(a?.status!=='COMPLETED'||a.sessionId!==context.sessionId||a.responseArtifact!==proof.artifact||a.promptArtifact!==proof.promptArtifact||a.role!=='review'||a.provider!==run.config.reviewProvider||a.model!==run.config.reviewModel||a.reasoningEffort!==run.config.reviewReasoningEffort||proof.nativeId!==context.nativeId||proof.generation!==context.generation||context.partitionCalls[i]?.maintenance?.state!=='COMPLETED')throw Error('REVIEW_CONTEXT_PARTITION_PROVENANCE_INVALID');
+            native(w,run,context);
+            const bytes=fs.readFileSync(w.store.file('runs',run.id,proof.artifact));
+            if(hash(bytes)!==proof.digest||hash(fs.readFileSync(w.store.file('runs',run.id,proof.promptArtifact)))!==proof.promptDigest)throw Error('REVIEW_CONTEXT_PARTITION_RECEIPT_DIGEST_MISMATCH');
+            return accept(bytes.toString());
+        };
+        let proof=context.reconciliationPages[i];
+        if(proof){
+            verifyProof(proof);
+        }else{
+            // A hole is never permission to adopt a later page or replay an
+            // uncertain call. maintenanceCall preserves pending and deadlines.
+            if(context.reconciliationPages.length!==i)throw Error('REVIEW_CONTEXT_PARTITION_COVERAGE_INVALID');
+            const prompt=base+'\nSTUDIO_REVIEW_PHASE PUBLIC_RECONCILIATION_PAGE. This supersedes SOURCE and CHECKPOINT_ACK. Read the entire supplied public report page and independently reconcile it with ALL earlier pages in this SAME native conversation. Check cross-scope, acceptance, dissent, limitations and higher-order interactions, not merely pairwise approvals. All original obligations remain authoritative. This is NOT receipt acknowledgement and NOT approval of children. Return a concrete judgment in summary (1..2000 characters), explaining interactions examined and remaining limitations. Any new concern or missing source must be reported honestly in issues or supplementalPaths and blocks this epoch. Never suppress it to satisfy a receipt. If insufficient native memory or any unresolved interaction remains, report it and fail closed. No tools, edits, tests or fresh conversation. Successful page transport alone has no whole-scope authority. Use canonical fields with your actual independent judgment. Only if this page and its interactions with previous pages have been completely reconciled without new unresolved concerns, return scopeComplete:true (PUBLIC PAGE ONLY), acceptanceComplete:false (global acceptance is still pending), verdict:APPROVED, issues:[], verifications:[], acceptanceChecks:[], and coverage containing exactly the required marker. Otherwise return REJECTED with concerns; this blocks the epoch. Original source findings, dissent and limitations remain authoritative regardless of page verdict. No children are thereby approved. Summary must be your own substantive judgment, not a copied candidate.\nPUBLIC_REPORT_PAGE_DATA '+pages[i].bytes+'\nPUBLIC_RECONCILIATION_REQUIRED '+JSON.stringify({receipt,coverageMarker:marker('partition',receipt)});
+            if(prompt.length+reconciliation.MAX_JUDGMENT_CHARS+JSON.stringify(receipt).length+2000>run.config.reviewMaterials.maxPromptChars)throw Error('REVIEW_CONTEXT_PROMPT_LIMIT');
+            context.partitionCalls[i]||={};
+            proof=await maintenanceCall(w,run,epoch,context,'partition',prompt,accept,verifyFiles,signal,context.partitionCalls[i]);
+            proof.promptDigest=hash(fs.readFileSync(w.store.file('runs',run.id,proof.promptArtifact)));
+            context.reconciliationPages.push(proof);w.save(run,'review_reconciliation_page_completed',{ordinal:i+1});
+        }
+        const raw=verifyProof(proof);validators.push(()=>verifyProof(context.reconciliationPages[i]));
+        judgments.push({ordinal:i+1,partIds:page.partIds,summary:raw.summary,responseDigest:proof.digest});
+    }
+    await verifyFiles();reconciliation.exactCoverage(descriptors,entries);
+    const pagesDigest=digest(context.reconciliationPages);
+    return {call,judgments,pagesDigest,assertCurrent:async()=>{
+        await verifyFiles();
+        if(digest(context.reconciliationPages)!==pagesDigest)throw Error('REVIEW_CONTEXT_PARTITION_PROVENANCE_INVALID');
+        validators.forEach(check=>check());
+    }};
+}
 async function reconcile(w,run,epoch,report,reports,assertCurrent,signal) {
+    await assertCurrent();assertBinding(run,epoch,epoch.phase==='TARGET_REVIEW');
+    if(epoch.pending)throw Error('REVIEW_CONTEXT_UNCERTAIN_CALL: No reconciliation after an uncertain native outcome.');
     if(epoch.contexts.length<=1){epoch.state='COMPLETED';return report;}
     // One compact receipt binds the full ledger and every native context; no
     // duplicated verbose receipts or aggregate coverage narratives in the call.
@@ -304,6 +418,18 @@ async function reconcile(w,run,epoch,report,reports,assertCurrent,signal) {
         maintenanceReport(raw,'reconciliation',receipt,candidate);
         return report;
     };
+    const data=capsule(w,run,epoch,reports),bytes=JSON.stringify(data);
+    const response=()=>({...candidate,coverage:[marker('reconciliation',receipt),...candidate.coverage]});
+    const framing=w.reviewPrompt(run,run.testGate.snapshot);
+    // Measure both complete obligations and the final canonical output before
+    // choosing transport. Bypassing an intermediate ceiling cannot strand the
+    // final call at the same oversized cumulative capsule.
+    const paged=bytes.length>MAX_CAPSULE_CHARS||framing.length+bytes.length+JSON.stringify(response()).length+4000>run.config.reviewMaterials.maxPromptChars;
+    let call,judgments;
+    if(paged){
+        const result=await partitionedCall(w,run,epoch,reports,assertCurrent,signal);
+        call=result.call;judgments=result.judgments;receipt.pagesDigest=result.pagesDigest;assertCurrent=result.assertCurrent;
+    }
     if(epoch.attestation){
         const bytes=fs.readFileSync(w.store.file('runs',run.id,epoch.attestation.artifact));
         if(hash(bytes)!==epoch.attestation.digest)throw Error('REVIEW_CONTEXT_RECONCILIATION_DIGEST_MISMATCH');
@@ -313,15 +439,14 @@ async function reconcile(w,run,epoch,report,reports,assertCurrent,signal) {
         native(w,run,context);
         accept(bytes.toString());epoch.state='COMPLETED';return report;
     }
-    const call=await prepareCall(w,run,epoch,'attestation',reports,{attestation:true,signal,assertCurrent});
-    const response={...candidate,coverage:[marker('reconciliation',receipt),...candidate.coverage]};
-    const prompt=`${w.reviewPrompt(run,run.testGate.snapshot)}\nFINAL CHECKPOINT RECONCILIATION. Prior contexts inspected the actual source. You are reconciling validated public reports, not re-reading that source. Independently check cross-part interactions, source AND metadata coverage, all findings, limitations, acceptance and bug checks. CHECKED prose is summarized, never independent evidence of source understanding. Do not merely collect APPROVED strings. If safe source context is missing, return supplementalPaths and scopeComplete:false; this blocks approval and requires a new source-bound package. Preserve every prior issue and conservative verification exactly. Return new concerns in issues; they block approval and remain in the response artifact pending explicit new review. Return the supplied compact candidate with the exact domain-separated coverage transport string only if justified. Use existing canonical fields only; this marker is metadata, not source coverage. Acceptance releases the unchanged digest-bound full aggregate, including original coverage/check evidence; it cannot mutate bugs or discard observations. No source edits or developer permissions.\n${call.prefix}\nRECONCILIATION_REQUIRED ${JSON.stringify({receipt,report:response})}`;
+    call||=await prepareCall(w,run,epoch,'attestation',reports,{attestation:true,capsuleData:data,signal,assertCurrent});
+    const prompt=`${framing}\nFINAL CHECKPOINT RECONCILIATION. Prior contexts inspected the actual source. You are reconciling validated public reports, not re-reading that source. Independently check cross-part interactions, source AND metadata coverage, all findings, limitations, acceptance and bug checks. CHECKED prose is summarized, never independent evidence of source understanding. Do not merely collect APPROVED strings. If safe source context is missing, return supplementalPaths and scopeComplete:false; this blocks approval and requires a new source-bound package. Preserve every prior issue and conservative verification exactly. Return new concerns in issues; they block approval and remain in the response artifact pending explicit new review. Return the supplied compact candidate with the exact domain-separated coverage transport string only if justified. Use existing canonical fields only; this marker is metadata, not source coverage. Acceptance releases the unchanged digest-bound full aggregate, including original coverage/check evidence; it cannot mutate bugs or discard observations. No source edits or developer permissions.\n${call.prefix}\n${paged?'All complete original public reports were supplied on ordered pages in THIS SAME native conversation. Reconcile ALL pages together, including higher-order cross-scope interactions. The judgments below are navigation aids, never substitutes for those reports or proof of source understanding. If any obligation, earlier page, context or interaction cannot be recalled and justified, report a concern; never approve on hashes or page success.\nRECONCILIATION_PAGE_JUDGMENTS '+JSON.stringify(judgments):''}\nRECONCILIATION_REQUIRED ${JSON.stringify({receipt,report:response()})}`;
     // Reserve room for the entire required canonical response as well as the
     // prompt. Findings that cannot fit fail closed before a provider invocation.
-    const responseChars=JSON.stringify(response).length;
+    const responseChars=JSON.stringify(response()).length;
     if(prompt.length+responseChars+1000>run.config.reviewMaterials.maxPromptChars)throw Error('REVIEW_CONTEXT_PROMPT_LIMIT: Reconciliation prompt plus required output and correction reserve exceed the declared bound; no complete review or approval. Explicit bounded scope reconciliation is required.');
-    epoch.reconciliationSize={promptChars:prompt.length,responseChars,totalChars:prompt.length+responseChars,limit:run.config.reviewMaterials.maxPromptChars};
+    epoch.reconciliationSize={promptChars:prompt.length,responseChars,totalChars:prompt.length+responseChars,limit:run.config.reviewMaterials.maxPromptChars,paged,pages:judgments?.length||0};
     epoch.attestation=await maintenanceCall(w,run,epoch,call.context,'reconciliation',prompt,accept,assertCurrent,signal);
     epoch.state='COMPLETED';w.save(run,'review_context_reconciled');return report;
 }
-module.exports={VERSION,MAX_RESTARTS,options,binding,sessionFile,native,open,assertBinding,prepareCall,completeCall,validateCached,reconcile,normalizeCoverage,digest};
+module.exports={VERSION,MAX_RESTARTS,options,binding,sessionFile,native,open,assertBinding,prepareCall,completeCall,validateCached,reconcile,normalizeCoverage,digest,sourcePrompt};

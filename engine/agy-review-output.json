@@ -739,6 +739,17 @@
           "type": "string",
           "minLength": 1
         }
+      },
+      "acceptedLimitations": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "enum": [
+            "Owned loopback tests do not establish deployed E2E behavior",
+            "Microbenchmarks do not establish production SLA"
+          ]
+        }
       }
     },
     "required": [
@@ -753,7 +764,8 @@
       "verifications",
       "changeReviews",
       "crossFileAnalysis",
-      "limitations"
+      "limitations",
+      "acceptedLimitations"
     ],
     "additionalProperties": true
   }

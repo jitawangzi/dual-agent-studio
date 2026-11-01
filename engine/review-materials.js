@@ -6,7 +6,7 @@ const { TextDecoder } = require('util');
 const { hash, workspaceKey, atomicJson } = require('./run-store');
 const { compareManifests } = require('./source-manifest');
 
-const VERSION = 4;
+const VERSION = 5;
 const CONTEXT_DEPTH = 1;
 const { packageSources, DEFAULT_MAX_PARTS, MAX_PARTS } = require('./review-packages');
 const LIMITS = { maxPromptChars: 150000, maxFileChars: 65000, maxFiles: 80, maxParts: DEFAULT_MAX_PARTS };
@@ -220,7 +220,7 @@ function tokens(text) {
     while (i<text.length) {
         const c=text[i];
         if (/\s/.test(c)) { i++; continue; }
-        if (text.startsWith('//',i)) { const end=text.indexOf('\n',i);i=end<0?text.length:end+1;continue; }
+        if (text.startsWith('//',i)) { const end=text.slice(i).search(/[\r\n]/);i=end<0?text.length:i+end+1;continue; }
         if (text.startsWith('/*',i)) { const end=text.indexOf('*/',i+2);i=end<0?text.length:end+2;continue; }
         if (c==='"'||c==="'"||c==='`') {
             const quote=c; let value='',valid=quote!=='`'; i++;
@@ -281,11 +281,23 @@ function dependencies(file, text, entries) {
     }
     if (/\.java$/.test(file)) {
         const pkg=javaPackage;
+        // Absence-only selection: never infer a member slice or resolve dispatch.
+        // Remove import declarations from the usage tokens, not from source bytes.
+        // Unicode preprocessing, text blocks and unknown lexical forms keep context.
+        const body=[];let inImport=false;
+        for(const token of code){if(token.value==='import')inImport=true;else if(!inImport)body.push(token);if(inImport&&token.value===';')inImport=false;}
+        const dynamicLookup=new Set(['forName','loadClass','findClass','getMethod','getDeclaredMethod','getField','getDeclaredField','newInstance','invoke','invokeExact','MethodHandles','ServiceLoader','ScriptEngine']);
+        const uncertain=/\\u+[0-9a-f]{4}|"""/i.test(text)||code.some(t=>['dynamic','regex'].includes(t.kind))||inImport||
+            body.some(t=>t.kind==='word'&&dynamicLookup.has(t.value));
         for (let i=0;i<code.length;i++) {
             if(at(i)!=='import')continue;
             let imported='';for(let j=i+1;j<code.length&&at(j)!==';';j++)imported+=at(j);
             const isStatic=imported.startsWith('static');if(isStatic)imported=imported.slice(6);
             const wildcard=imported.endsWith('.*');if(wildcard)imported=imported.slice(0,-2);
+            const name=imported.split('.').at(-1);
+            const used=body.some(t=>t.kind==='word'&&t.value===name);
+            const stringUse=body.some(t=>t.kind==='string'&&t.value.includes(name));
+            const unused=!wildcard&&!uncertain&&!used&&!stringUse&&/^[A-Za-z_$][\w$]*$/.test(name);
             // Nested types and static members belong to the longest existing
             // enclosing compilation unit, not a fictitious Type/Nested.java.
             let candidate=imported, matches=[];
@@ -301,14 +313,18 @@ function dependencies(file, text, entries) {
                     (path.posix.dirname(p)+'/'===dir || (path.posix.dirname(p)+'/').endsWith('/'+dir))));
                 if (local.length) { for (const p of local) found.add(p); continue; }
             }
-            if (matches.length === 1) found.add(matches[0]);
+            if (matches.length === 1) {
+                if(unused)external.push({path:file,reference:imported,target:matches[0],reason:'UNUSED_EXPLICIT_JAVA_IMPORT',coverage:'NOT_SUPPLIED_UNLESS_SELECTED',
+                    selectionContract:'Import declaration retained byte-exact. No identifier use outside imports and no matching string, wildcard, recognized dynamic lookup or uncertain Java lexical form. Comments are non-executable. Arbitrary runtime lookup is not resolved; no whole-project semantics, member/dispatch inference, compiler validation or regeneration parity claimed. Select target if independent review needs it.'});
+                else found.add(matches[0]);
+            }
             else if (matches.length > 1) gaps.push({path:file,reference:imported,reason:'JAVA_IMPORT_REQUIRES_EXPLICIT_SELECTION'});
             else {
                 if (pkg && imported.startsWith(pkg.split('.').slice(0,2).join('.')+'.')) gaps.push({path:file,reference:imported,reason:'UNRESOLVED_LOCAL_JAVA_IMPORT'});
                 else external.push({path:file,reference:imported,reason:'EXTERNAL_JAVA_IMPORT_NOT_COPIED'});
             }
         }
-        const words = new Set(code.filter(t=>t.kind==='word').map(t=>t.value));
+        const words = new Set(body.filter(t=>t.kind==='word').map(t=>t.value));
         if (pkg) for (const p of entries.keys()) if (p !== file && path.posix.dirname(p) === path.posix.dirname(file) && /\.java$/.test(p) &&
             words.has(path.posix.basename(p, '.java'))) found.add(p);
     }
@@ -318,8 +334,10 @@ function dependencies(file, text, entries) {
         if(at(j).startsWith('google/protobuf/'))external.push({path:file,reference:at(j),reason:'EXTERNAL_PROTO_IMPORT_NOT_COPIED'});
         else resolve(at(j),[path.posix.normalize(path.posix.join(path.posix.dirname(file),at(j)))]);
     }
+    // Only recognized executable languages have these file-read semantics.
+    // Quoted code in plain data/docs must not invent required source fixtures.
     // Literal file reads only; writing a fixture does not imply it exists yet.
-    for(let i=0;i<code.length;i++) {
+    if(/\.(?:[cm]?[jt]sx?|java)$/.test(file)) for(let i=0;i<code.length;i++) {
         if(['readFile','readFileSync','open','openSync'].includes(at(i))&&at(i+1)==='('&&code[i+2]?.kind==='string') {
             const raw=at(i+2);if(TEXT.test(raw))resolve(raw,[raw,path.posix.normalize(path.posix.join(path.posix.dirname(file),raw))],true);
         }

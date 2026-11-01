@@ -22,12 +22,15 @@ $p=([Console]::In.ReadToEnd()|ConvertFrom-Json).message.content
 $part=@($p -split ([string][char]10)|Where-Object {$_.StartsWith('MATERIAL_PART ')})
 $reconcile=@($p -split ([string][char]10)|Where-Object {$_.StartsWith('RECONCILIATION_REQUIRED ')})
 $ack=@($p -split ([string][char]10)|Where-Object {$_.StartsWith('CHECKPOINT_ACK_REQUIRED ')})
+$page=@($p -split ([string][char]10)|Where-Object {$_.StartsWith('PUBLIC_RECONCILIATION_REQUIRED ')})
 $report=@{verdict='APPROVED';summary='Owned fake native review only';scopeComplete=$true;acceptanceComplete=$true;coverage=@('supplied fixture source and metadata');issues=@();verifications=@()}
 if($ack.Count){
   $required=$ack[0].Substring(24)|ConvertFrom-Json -AsHashtable
   if($required.report){$report=$required.report}else{$report.scopeComplete=$false;$report.verdict='REJECTED';$report.coverage=@();$report.checkpointAcknowledgement=$required}
 }
 if($part.Count){$r=$part[0].Substring(14)|ConvertFrom-Json -AsHashtable;$report.materialPart=$r}
+if($part.Count -and $cfg.pagingSummary){$report.summary=$r.partId+':'+('x'*[int]$cfg.pagingSummary)}
+if($page.Count){$required=$page[0].Substring(31)|ConvertFrom-Json -AsHashtable;$report=@{verdict='APPROVED';scopeComplete=$true;acceptanceComplete=$false;summary='Owned independent page judgment: compared earlier and current public scope observations; no new conflict in this fixture. Global source acceptance pending.';coverage=@($required.coverageMarker);issues=@();verifications=@();acceptanceChecks=@()}}
 if($part.Count -and $cfg.badReceipt){
   if($cfg.badReceipt -eq 'missing'){$null=$report.Remove('materialPart')}
   if($cfg.badReceipt -eq 'duplicate'){$report.materialPart.coverage=@($r.coverage)+@($r.coverage)}
@@ -43,7 +46,7 @@ if($reconcile.Count){
   if($cfg.badAttestation -eq 'coverage'){if($report.reconciliation){$report.reconciliation.parts=@()}else{$report.coverage=@('STUDIO_REVIEW_CONTEXT_V3:reconciliation:'+(@{wrong='receipt'}|ConvertTo-Json -Compress))}}
   if($cfg.badAttestation -eq 'closure'){$report.verifications=@(@{id='BUG-0001';result='RESOLVED';evidence='False synthetic closure'})}
 }
-$phase=if($ack.Count){'checkpoint'}elseif($reconcile.Count){'reconciliation'}else{'source'}
+$phase=if($ack.Count){'checkpoint'}elseif($reconcile.Count){'reconciliation'}elseif($page.Count){'partition'}else{'source'}
 $previous=if(Test-Path -LiteralPath ${quote(capture)}){@(Get-Content -LiteralPath ${quote(capture)}|ForEach-Object {$_|ConvertFrom-Json}|Where-Object {$_.phase -eq $phase}).Count}else{0}
 if($phase -ne 'source'){
   $omit=$cfg[$phase+'Omissions']
@@ -97,6 +100,9 @@ function largeContextFixture(t,options={}) {
         const line=prefix=>req.prompt.split('\n').find(l=>l.startsWith(prefix))?.slice(prefix.length);
         let report;
         if(line('CHECKPOINT_ACK_REQUIRED ')){const required=JSON.parse(line('CHECKPOINT_ACK_REQUIRED '));report=required.report||{verdict:'REJECTED',scopeComplete:false,summary:'Owned checkpoint receipt',coverage:[],issues:[],verifications:[],checkpointAcknowledgement:required};}
+        else if(line('PUBLIC_RECONCILIATION_REQUIRED ')){
+            const required=JSON.parse(line('PUBLIC_RECONCILIATION_REQUIRED '));report={verdict:'APPROVED',scopeComplete:true,acceptanceComplete:false,summary:'Owned public judgment: reconciled supplied observations and prior page interactions; no additional fixture concern. Global acceptance pending.',coverage:[required.coverageMarker],issues:[],verifications:[],acceptanceChecks:[]};options.page?.(report,calls.length);
+        }
         else if(line('RECONCILIATION_REQUIRED ')){
             const required=JSON.parse(line('RECONCILIATION_REQUIRED '));report=structuredClone(required.report);
             if(!report.coverage[0].startsWith('STUDIO_REVIEW_CONTEXT_'))report.reconciliation=required.receipt;

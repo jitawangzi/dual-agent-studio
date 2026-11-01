@@ -568,6 +568,13 @@ function onDevSeriesChange() {
 }
 
 function getEffortsForEngineAndModel(engine, model) {
+  if (model?.effortType === 'reasoning_effort' && model.efforts?.length) {
+    return model.efforts.filter(eff => eff.value !== 'ultra' || engine === 'codex').map(eff => ({
+      value: eff.value || eff.id,
+      label: eff.label,
+      default: (eff.id === model.defaultEffort || eff.value === model.defaultEffort)
+    }));
+  }
   if (model && model.effortType === 'none') {
     return [
       { value: 'none', label: 'N/A (非思考模型，直接输出)', default: true }

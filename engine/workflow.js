@@ -149,6 +149,7 @@ class Workflow {
         const mode = config.mode || 'direct';
         if (!['plan', 'audit', 'direct'].includes(mode)) throw new Error('INVALID_WORKFLOW_MODE');
         if(config.controllerManagedReview!==undefined&&typeof config.controllerManagedReview!=='boolean')throw new Error('INVALID_CONTROLLER_MANAGED_REVIEW');
+        if(config.acceptedReviewLimitations!==undefined&&(!Array.isArray(config.acceptedReviewLimitations)||config.acceptedReviewLimitations.some(s=>!whole.ENVIRONMENT_LIMITATIONS.includes(s))))throw Error('INVALID_ACCEPTED_REVIEW_LIMITATIONS');
         const reviewMode=config.reviewMode||(config.controllerManagedReview===true?whole.MODE:'segmented');
         if(![whole.MODE,'segmented'].includes(reviewMode))throw Error('INVALID_REVIEW_MODE');
         if(config.controllerManagedReview===true&&reviewMode!==whole.MODE)throw Error('CONTROLLER_WHOLE_REVIEW_REQUIRED');
@@ -169,6 +170,7 @@ class Workflow {
             verifyCommand: requiredText(config.verifyCommand, 'verifyCommand'),
             maxRounds: int(config.maxRounds, 6, 50), cleanRoundsRequired: int(config.cleanRoundsRequired, reviewMode===whole.MODE?1:2, 5),
             maxSelfHealAttempts: int(config.maxSelfHealAttempts, 3, 10),
+            acceptedReviewLimitations: Array.isArray(config.acceptedReviewLimitations)?config.acceptedReviewLimitations.map(s=>String(s)):[],
             reviewOutputCorrections: reviewMode===whole.MODE?0:correctionLimit(config.reviewOutputCorrections),
             maxNoProgressRounds: int(config.maxNoProgressRounds, 3, 10),
             timeoutSeconds: int(config.timeoutSeconds, 1200, 7200),
@@ -324,10 +326,14 @@ class Workflow {
         // New mode never consumes old parts, receipts, targeted verdicts or epochs.
         if(run.reviewMaterials||run.materialReviewProgress||run.reviewEpoch||run.targetedReview)throw Error('WHOLE_REVIEW_LEGACY_EVIDENCE_FORBIDDEN');
         run.wholeReviewMaterial=material.ref;
+        const mirror=require('./whole-review-stage');
+        run.wholeReviewStage=mirror.stage(run,directory,material,whole.read(directory,run.wholeTaskBaseline));
+        run.wholeReviewStages=[...(run.wholeReviewStages||[]),run.wholeReviewStage];
         const binding=whole.binding(run);
         run.wholeReviewAttempt={round:run.round,scopeIdentity:material.ref.digest,sourceIdentity:snapshot,binding,startedAt:now()};
         this.save(run,'whole_review_started');
         const assertFrozen=()=>{
+            for(const staged of run.wholeReviewStages)mirror.verify(run.workspaceRoot,staged);
             if(binding!==whole.binding(run))throw Error('WHOLE_REVIEW_CONFIG_OR_GATE_DRIFT');
             if(whole.stableCapture(run,directory).identity!==snapshot)throw Error('SOURCE_CHANGED_DURING_REVIEW');
             whole.read(directory,material.ref);whole.read(directory,run.wholeTaskBaseline);
@@ -337,7 +343,7 @@ class Workflow {
             for(const root of [...whole.read(directory,run.wholeTaskBaseline).roots,...current.roots])for(const plane of ['worktree','index'])for(const e of root[plane])if(e.sha256&&hash(fs.readFileSync(path.join(directory,'blobs',e.sha256)))!==e.sha256)throw Error('WHOLE_REVIEW_BLOB_DRIFT');
         };
         assertFrozen();
-        const report=await this.call(run,'review',whole.prompt(run,material,directory),signal,text=>{
+        const report=await this.call(run,'review',whole.prompt(run,material,run.wholeReviewStage.directory),signal,text=>{
             assertFrozen();const report=whole.validate(parseObject(text),material,run);
             applyReview(JSON.parse(JSON.stringify(run)),report,snapshot);
             return report;
@@ -458,7 +464,7 @@ class Workflow {
             sessionDirectory: path.join(this.store.root, 'sessions') };
         if(role==='review'&&recovery.context){request.sessionId=recovery.sessionId;request.requireSessionContinuation=recovery.requireSessionContinuation;}
         if (role === 'review' && request.provider === 'antigravity') request.reviewOutputKind = recovery.maintenance ? 'review' : run.phase === 'TARGET_REVIEW' ? 'targeted' : 'review';
-        if(role==='review'&&run.config.reviewMode===whole.MODE){request.reviewOutputKind='whole';request.wholeChangeReview=true;request.requireSessionContinuation=false;}
+        if(role==='review'&&run.config.reviewMode===whole.MODE){request.reviewOutputKind='whole';request.wholeChangeReview=true;request.wholeChangeIds=whole.read(path.dirname(this.store.file('runs',run.id)),run.wholeReviewMaterial).changes.map(c=>c.id);request.requireSessionContinuation=false;}
         // Ledger checkpoints: before the provider, after output, after validation (accept).
         const meta = { stepId: `round-${run.round}:${run.phase}`, role, phase: run.phase, provider: request.provider,
             promptArtifact: path.basename(artifact('prompt.txt')),
@@ -499,7 +505,7 @@ class Workflow {
                 attempt.promptArtifact=path.basename(artifact('prompt.txt'));
                 if(role==='review'&&run.config.reviewMode===whole.MODE){
                     const proof=require('./agy-public-proof');
-                    const p=proof.verify(proofPath,{attemptId,sessionId:request.sessionId,schema:reviewOutput('whole').schema,text:response});
+                    const p=proof.verify(proofPath,{attemptId,sessionId:request.sessionId,schema:reviewOutput('whole',request.wholeChangeIds).schema,text:response});
                     if(p.nativeInvocation?.provider!==request.provider||p.nativeInvocation?.model!==request.model||p.nativeInvocation?.reasoningEffort!==request.reasoningEffort||p.nativeInvocation?.wholeChangeReview!==true||p.nativeInvocation?.readOnlyMode!=='plan'||!p.nativeInvocation?.executable)throw Error('WHOLE_REVIEW_NATIVE_IDENTITY_MISMATCH');
                 }
                 return response;
@@ -673,10 +679,11 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
                 if(recovery.binding!==originalBinding)throw new Error('REVIEW_CONFIG_CHANGED: Cannot reset correction binding.');
                 evidenceFloors=recovery.sourceEvidenceFloors||[];
                 if(['EXHAUSTED','CORRECTING','CORRECTION_PENDING'].includes(recovery.state))throw new Error('REVIEW_OUTPUT_CORRECTION_EXHAUSTED: Previous correction failed or was interrupted; allowance is not reset by resume.');
-                let prompt=part.prompt,continuation=recovery.correctionsUsed>0;
+                let prompt=part.prompt,continuation=recovery.correctionsUsed>0,correctionError;
                 if(continuation && recovery.failures.length){
                     const failure=recovery.failures.at(-1);
-                    prompt=correctionPrompt(part.prompt,new Error(failure.error),{packageId:material.manifest.id,partId:part.id,coverage:part.coverage});
+                    correctionError=new Error(failure.error);
+                    prompt=correctionPrompt(part.prompt,correctionError,{packageId:material.manifest.id,partId:part.id,coverage:part.coverage});
                 }
                 while(true){
                     await assertCurrent();
@@ -684,6 +691,11 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
                     let contextCall;
                     try {
                         if(epoch)contextCall=await contexts.prepareCall(this,run,epoch,part.id,reports,{signal,assertCurrent});
+                        if(contextCall){
+                            prompt=contexts.sourcePrompt(this,run,epoch,contextCall,part);
+                            if(correctionError)prompt=correctionPrompt(prompt,correctionError,{packageId:material.manifest.id,partId:part.id,coverage:part.coverage});
+                            contextCall.sourceFraming.promptDigest=hash(prompt);
+                        }
                         report=await this.call(run,'review',(contextCall?.prefix||'')+prompt,signal,async text=>{
                             await assertCurrent();
                             if(contextCall)contexts.native(this,run,contextCall.context);
@@ -712,6 +724,7 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
                         if(Date.now()>=recovery.deadlineUnixMs)throw new Error('EXECUTION_TIMEOUT: Original review part deadline exhausted.');
                         recovery.correctionsUsed++;recovery.state='CORRECTING';
                         this.save(run,'review_output_correction',{partId:part.id,correction:recovery.correctionsUsed,deadlineUnixMs:recovery.deadlineUnixMs});
+                        correctionError=error;
                         prompt=correctionPrompt(part.prompt,error,{packageId:material.manifest.id,partId:part.id,coverage:part.coverage});
                         continuation=true;
                     }

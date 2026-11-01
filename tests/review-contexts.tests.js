@@ -48,7 +48,7 @@ test('real-size 167-file 43-part public review fits 100k/65k through checkpoints
     assert.equal(material.manifest.files.length,167);assert.equal(material.parts.length,43);
     assert.equal(f.reports.length,43);assert.equal(saved.materialReviewProgress.parts.length,43);
     assert.equal(f.calls.filter(c=>c.prompt.includes('CHECKPOINT_ACK_REQUIRED ')).length,10);
-    assert.equal(f.calls.length,54);assert.equal(saved.reviewEpoch.state,'COMPLETED');
+    assert.equal(f.calls.length,54+saved.reviewEpoch.reconciliationSize.pages);assert.equal(saved.reviewEpoch.state,'COMPLETED');
     const size=saved.reviewEpoch.reconciliationSize;assert(size.totalChars<=100000,JSON.stringify(size));
     for(const c of f.calls)assert(c.prompt.length<=100000);
     const former=JSON.stringify(f.reports.slice(0,21),null,2).length;
@@ -104,13 +104,13 @@ for(const mutation of ['issues','verification-omitted','false-closure','acceptan
     if(mutation==='supplement')assert.match(saved.error,/file1.js/);
 });
 
-test('oversized findings block a context boundary without truncation; final output and framing share the declared limit',async t=>{
+test('oversized atomic findings fail without truncation; final output and framing share the declared limit',async t=>{
     for(const kind of ['findings','framing']){
-        const f=largeContextFixture(t,{fileCount:17,framing:kind==='framing'?'Owned required framing. '.repeat(400):'',part:r=>{
+        const f=largeContextFixture(t,{fileCount:17,framing:kind==='framing'?'Owned required framing. '.repeat(1500):'',part:r=>{
             r.verdict='REJECTED';r.issues=[{file:'app.js',severity:'HIGH',problem:'Oversized finding',evidence:'x'.repeat(kind==='findings'?73000:30000),acceptance:'No truncation allowed'}];
         }});
         const saved=await finish(f.w,f.run);assert.equal(saved.status,'FAILED',saved.error);assert.equal(saved.history.length,0);
-        assert.match(saved.error,kind==='findings'?/CHECKPOINT_TOO_LARGE/:/PROMPT_LIMIT/);
+        assert.match(saved.error,kind==='findings'?/ATOMIC_OBLIGATION_TOO_LARGE/:/PROMPT_LIMIT/);
         if(kind==='findings'){
             assert(saved.materialReviewProgress.parts.length>0);
             const p=saved.materialReviewProgress.parts[0];assert.equal(JSON.parse(fs.readFileSync(f.store.file('runs',saved.id,p.artifact))).issues[0].evidence.length,73000);
@@ -315,7 +315,7 @@ for(const phase of ['checkpoint','reconciliation'])test(`declared native contrac
     const corrections=calls.filter(c=>c.phase===phase);assert.equal(corrections.length,2);
     assert.equal(corrections[1].id,corrections[0].id);assert.equal(corrections[1].resume,corrections[0].id);
     assert.match(corrections[1].prompt,/MAINTENANCE_OUTPUT_CORRECTION/);
-    assert.equal(saved.reviewEpoch.callsUsed,5);assert.equal(saved.reviewEpoch.maxCalls,8);
+    assert.equal(saved.reviewEpoch.callsUsed,5);assert.equal(saved.reviewEpoch.maxCalls,12);
     const recovery=saved.reviewEpoch.contexts.find(c=>c.maintenance?.phase===phase).maintenance;
     assert.equal(recovery.correctionsUsed,1);assert.equal(recovery.state,'COMPLETED');
     const invalid=attempts.find(a=>a.status==='INVALID_RESPONSE');
@@ -390,19 +390,19 @@ for(const phase of ['checkpoint','reconciliation']){
     });
 }
 
-test('VERSION2 partial epoch requires explicit version migration, retains failure and rereads all parts with fresh IDs',async t=>{
+for(const oldVersion of [2,3])test(`VERSION${oldVersion} partial epoch requires explicit version migration, retains failure and rereads all parts with fresh IDs`,async t=>{
     const f=contextFixture(t,{failPart:'part-2',error:'network EOF'}),C=require('../engine/review-contexts');
     const failed=await finish(f.w,f.w.create(protocolConfig(f)));
-    failed.reviewEpoch.version=2;failed.reviewEpoch.binding=C.binding(failed,false,2);f.store.save('runs',failed);
+    failed.reviewEpoch.version=oldVersion;failed.reviewEpoch.binding=C.binding(failed,false,oldVersion);f.store.save('runs',failed);
     const body={expectedEpochId:failed.reviewEpoch.id,expectedMaterialId:failed.reviewMaterials.id,expectedGateDigest:failed.testGate.evidenceDigest,provider:failed.config.reviewProvider,model:failed.config.reviewModel,reasoningEffort:failed.config.reviewReasoningEffort,maxParts:1,maxCalls:8,maxActiveSeconds:120};
     const w=f.workflow();await assert.rejects(w.restartReview(failed.id,body),/PROTOCOL_VERSION_REQUIRED/);
     assert.equal(f.calls().length,3);f.set({});
-    await w.restartReview(failed.id,{...body,expectedProtocolVersion:2});await w.active.promise;
+    await w.restartReview(failed.id,{...body,expectedProtocolVersion:oldVersion});await w.active.promise;
     const saved=f.store.read('runs',failed.id);assert.equal(saved.status,'APPROVED',saved.error);
-    assert.equal(saved.reviewEpoch.version,3);assert.equal(saved.materialReviewProgress.parts.length,2);
+    assert.equal(saved.reviewEpoch.version,C.VERSION);assert.equal(saved.materialReviewProgress.parts.length,2);
     assert.equal(saved.reviewEpochHistory[0].failure.error,failed.error);
     assert.equal(saved.reviewEpochHistory[0].progress.parts.length,1);
-    assert.deepEqual(saved.reviewEpochHistory[0].protocolMigration,{from:2,to:3,partialEvidenceAdopted:false});
+    assert.deepEqual(saved.reviewEpochHistory[0].protocolMigration,{from:oldVersion,to:C.VERSION,partialEvidenceAdopted:false});
     const old=new Set(f.calls().slice(0,3).map(c=>c.id));for(const c of f.calls().slice(3))assert(!old.has(c.id));
     assert.deepEqual(f.counts(),{gates:1,dev:0});assert.deepEqual(saved.testGate,failed.testGate);
 });
@@ -410,7 +410,7 @@ test('VERSION2 partial epoch requires explicit version migration, retains failur
 for(const phase of ['checkpoint','reconciliation']){
     test(`maintenance ${phase} allows exactly two charged format corrections when configured`,async t=>{
         const f=contextFixture(t,{[phase+'Omissions']:2}),saved=await finish(f.w,f.w.create({...protocolConfig(f),reviewOutputCorrections:2}));
-        assert.equal(saved.status,'APPROVED',saved.error);assert.equal(f.calls().length,6);assert.equal(saved.reviewEpoch.callsUsed,6);assert.equal(saved.reviewEpoch.maxCalls,12);
+        assert.equal(saved.status,'APPROVED',saved.error);assert.equal(f.calls().length,6);assert.equal(saved.reviewEpoch.callsUsed,6);assert.equal(saved.reviewEpoch.maxCalls,18);
         const calls=f.calls().filter(c=>c.phase===phase);assert.equal(calls.length,3);assert.equal(new Set(calls.map(c=>c.id)).size,1);
         assert.equal(saved.callLedger.attempts.filter(a=>a.status==='INVALID_RESPONSE').length,2);assert.deepEqual(f.counts(),{gates:1,dev:0});
     });

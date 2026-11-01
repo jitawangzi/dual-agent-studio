@@ -63,8 +63,80 @@
     {
       "id": "claude",
       "name": "Claude 系列 (Anthropic)",
-      "description": "Anthropic 2026 最新 Claude 5 系列与混合思考模型",
+      "description": "Claude 模型预设；2026-10-22 核对官方目录。新模型使用自适应思考强度。",
       "models": [
+        {
+          "id": "claude-sonnet-5-5",
+          "name": "Claude Sonnet 5.5",
+          "effortType": "reasoning_effort",
+          "defaultEffort": "high",
+          "efforts": [
+            {
+              "id": "medium",
+              "label": "medium",
+              "value": "medium"
+            },
+            {
+              "id": "high",
+              "label": "high",
+              "value": "high"
+            }
+          ]
+        },
+        {
+          "id": "claude-opus-5-5",
+          "name": "Claude Opus 5.5",
+          "effortType": "reasoning_effort",
+          "defaultEffort": "medium",
+          "efforts": [
+            {
+              "id": "medium",
+              "label": "medium",
+              "value": "medium"
+            },
+            {
+              "id": "high",
+              "label": "high",
+              "value": "high"
+            }
+          ]
+        },
+        {
+          "id": "claude-fable-5-1",
+          "name": "Claude Fable 5.1",
+          "effortType": "reasoning_effort",
+          "defaultEffort": "high",
+          "efforts": [
+            {
+              "id": "medium",
+              "label": "medium",
+              "value": "medium"
+            },
+            {
+              "id": "high",
+              "label": "high",
+              "value": "high"
+            }
+          ]
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "name": "Claude Haiku 5.5",
+          "effortType": "reasoning_effort",
+          "defaultEffort": "medium",
+          "efforts": [
+            {
+              "id": "medium",
+              "label": "medium",
+              "value": "medium"
+            },
+            {
+              "id": "high",
+              "label": "high",
+              "value": "high"
+            }
+          ]
+        },
         {
           "id": "claude-sonnet-5",
           "name": "Claude Sonnet 5 (2026 最新混合思考主力旗舰)",
@@ -190,72 +262,275 @@
             }
           ]
         }
+      ],
+      "sources": [
+        "https://platform.claude.com/docs/en/models/overview"
       ]
     },
     {
       "id": "gpt",
       "name": "GPT / OpenAI o-Series 系列 (OpenAI / Copilot)",
-      "description": "OpenAI 2026 最新 GPT-5.6 Sol 旗舰与 o-Series 推理模型",
+      "description": "GPT 模型预设；2026-10-22 根据本机 Codex 模型目录核对。不同引擎与账号的可用范围可能不同。",
       "models": [
         {
-          "id": "gpt-5.6-sol",
-          "name": "GPT-5.6 Sol (2026 最新前沿多步 Agent 旗舰)",
-          "effortType": "copilot_effort",
-          "defaultEffort": "high",
+          "id": "gpt-6.1-sol",
+          "name": "GPT-6.1-Sol",
+          "effortType": "reasoning_effort",
+          "defaultEffort": "low",
           "efforts": [
             {
+              "id": "low",
+              "label": "low",
+              "value": "low"
+            },
+            {
+              "id": "medium",
+              "label": "medium",
+              "value": "medium"
+            },
+            {
               "id": "high",
-              "label": "High (高强度推演 - 适合严格代码审计与边界检测)",
+              "label": "high",
               "value": "high"
             },
             {
               "id": "xhigh",
-              "label": "X-High / Max (极致深度思考 - 复杂高并发/分布式逻辑)",
+              "label": "xhigh",
               "value": "xhigh"
             },
             {
-              "id": "medium",
-              "label": "Medium (均衡思考 - 推荐常规开发)",
-              "value": "medium"
+              "id": "max",
+              "label": "max",
+              "value": "max"
             },
             {
+              "id": "ultra",
+              "label": "Ultra (最高推理，可自动委派任务)",
+              "value": "ultra"
+            }
+          ]
+        },
+        {
+          "id": "gpt-6-astra",
+          "name": "GPT-6-Astra",
+          "effortType": "reasoning_effort",
+          "defaultEffort": "medium",
+          "efforts": [
+            {
               "id": "low",
-              "label": "Low (轻度思考 - 快速轻量检查)",
+              "label": "low",
               "value": "low"
             },
             {
-              "id": "none",
-              "label": "None (直接输出 - 关闭推演)",
-              "value": "none"
+              "id": "medium",
+              "label": "medium",
+              "value": "medium"
+            },
+            {
+              "id": "high",
+              "label": "high",
+              "value": "high"
+            },
+            {
+              "id": "xhigh",
+              "label": "xhigh",
+              "value": "xhigh"
+            },
+            {
+              "id": "max",
+              "label": "max",
+              "value": "max"
+            },
+            {
+              "id": "ultra",
+              "label": "Ultra (最高推理，可自动委派任务)",
+              "value": "ultra"
+            }
+          ]
+        },
+        {
+          "id": "gpt-6-sol",
+          "name": "GPT-6-Sol",
+          "effortType": "reasoning_effort",
+          "defaultEffort": "medium",
+          "efforts": [
+            {
+              "id": "low",
+              "label": "low",
+              "value": "low"
+            },
+            {
+              "id": "medium",
+              "label": "medium",
+              "value": "medium"
+            },
+            {
+              "id": "high",
+              "label": "high",
+              "value": "high"
+            },
+            {
+              "id": "xhigh",
+              "label": "xhigh",
+              "value": "xhigh"
+            },
+            {
+              "id": "max",
+              "label": "max",
+              "value": "max"
+            },
+            {
+              "id": "ultra",
+              "label": "Ultra (最高推理，可自动委派任务)",
+              "value": "ultra"
+            }
+          ]
+        },
+        {
+          "id": "gpt-6-luna",
+          "name": "GPT-6-Luna",
+          "effortType": "reasoning_effort",
+          "defaultEffort": "medium",
+          "efforts": [
+            {
+              "id": "low",
+              "label": "low",
+              "value": "low"
+            },
+            {
+              "id": "medium",
+              "label": "medium",
+              "value": "medium"
+            },
+            {
+              "id": "high",
+              "label": "high",
+              "value": "high"
+            },
+            {
+              "id": "xhigh",
+              "label": "xhigh",
+              "value": "xhigh"
+            },
+            {
+              "id": "max",
+              "label": "max",
+              "value": "max"
+            }
+          ]
+        },
+        {
+          "id": "gpt-5.6-sol",
+          "name": "GPT-5.6-Sol",
+          "effortType": "reasoning_effort",
+          "defaultEffort": "low",
+          "efforts": [
+            {
+              "id": "low",
+              "label": "low",
+              "value": "low"
+            },
+            {
+              "id": "medium",
+              "label": "medium",
+              "value": "medium"
+            },
+            {
+              "id": "high",
+              "label": "high",
+              "value": "high"
+            },
+            {
+              "id": "xhigh",
+              "label": "xhigh",
+              "value": "xhigh"
+            },
+            {
+              "id": "max",
+              "label": "max",
+              "value": "max"
+            },
+            {
+              "id": "ultra",
+              "label": "Ultra (最高推理，可自动委派任务)",
+              "value": "ultra"
             }
           ]
         },
         {
           "id": "gpt-5.6-terra",
-          "name": "GPT-5.6 Terra (高速智能编码与执行)",
-          "effortType": "copilot_effort",
-          "defaultEffort": "high",
+          "name": "GPT-5.6-Terra",
+          "effortType": "reasoning_effort",
+          "defaultEffort": "medium",
           "efforts": [
             {
-              "id": "high",
-              "label": "High (高强度)",
-              "value": "high"
+              "id": "low",
+              "label": "low",
+              "value": "low"
             },
             {
               "id": "medium",
-              "label": "Medium (标准)",
+              "label": "medium",
               "value": "medium"
             },
             {
+              "id": "high",
+              "label": "high",
+              "value": "high"
+            },
+            {
+              "id": "xhigh",
+              "label": "xhigh",
+              "value": "xhigh"
+            },
+            {
+              "id": "max",
+              "label": "max",
+              "value": "max"
+            },
+            {
+              "id": "ultra",
+              "label": "Ultra (最高推理，可自动委派任务)",
+              "value": "ultra"
+            }
+          ]
+        },
+        {
+          "id": "gpt-5.6-luna",
+          "name": "GPT-5.6-Luna",
+          "effortType": "reasoning_effort",
+          "defaultEffort": "medium",
+          "efforts": [
+            {
               "id": "low",
-              "label": "Low (快速)",
+              "label": "low",
               "value": "low"
+            },
+            {
+              "id": "medium",
+              "label": "medium",
+              "value": "medium"
+            },
+            {
+              "id": "high",
+              "label": "high",
+              "value": "high"
+            },
+            {
+              "id": "xhigh",
+              "label": "xhigh",
+              "value": "xhigh"
+            },
+            {
+              "id": "max",
+              "label": "max",
+              "value": "max"
             }
           ]
         },
         {
           "id": "gpt-5.4",
-          "name": "GPT-5.4 (Copilot 核心旗舰推理模型)",
+          "name": "GPT-5.4 (Copilot 核心旗舰推理模型) [历史预设]",
           "effortType": "copilot_effort",
           "defaultEffort": "high",
           "efforts": [
@@ -288,7 +563,7 @@
         },
         {
           "id": "o3-mini",
-          "name": "OpenAI o3-mini (高速代码/数学专用推理)",
+          "name": "OpenAI o3-mini (高速代码/数学专用推理) [历史预设]",
           "effortType": "reasoning_effort",
           "defaultEffort": "high",
           "efforts": [
@@ -311,7 +586,7 @@
         },
         {
           "id": "o1",
-          "name": "OpenAI o1 (完整通用强推理旗舰)",
+          "name": "OpenAI o1 (完整通用强推理旗舰) [历史预设]",
           "effortType": "reasoning_effort",
           "defaultEffort": "high",
           "efforts": [
@@ -334,7 +609,7 @@
         },
         {
           "id": "gpt-4o",
-          "name": "GPT-4o (Omni 全模态旗舰，非思考)",
+          "name": "GPT-4o (Omni 全模态旗舰，非思考) [历史预设]",
           "effortType": "none",
           "defaultEffort": "none",
           "efforts": [
@@ -345,13 +620,63 @@
             }
           ]
         }
+      ],
+      "sources": [
+        "https://developers.openai.com/api/docs/guides/code-generation",
+        "https://developers.openai.com/api/docs/models/gpt-6.1-sol"
       ]
     },
     {
       "id": "gemini",
       "name": "Gemini 系列 (Google - Antigravity 官方原生支持)",
-      "description": "Google 2026 最新 Gemini 3.x 系列与 Agentic Spark 模型",
+      "description": "Gemini 模型预设；2026-10-22 核对官方目录，具体引擎支持取决于其版本与账号。",
       "models": [
+        {
+          "id": "gemini-4-argon",
+          "name": "Gemini 4 Argon",
+          "effortType": "reasoning_effort",
+          "defaultEffort": "high",
+          "efforts": [
+            {
+              "id": "low",
+              "label": "low",
+              "value": "low"
+            },
+            {
+              "id": "medium",
+              "label": "medium",
+              "value": "medium"
+            },
+            {
+              "id": "high",
+              "label": "high",
+              "value": "high"
+            }
+          ]
+        },
+        {
+          "id": "gemini-3.8-flash",
+          "name": "Gemini 3.8 Flash",
+          "effortType": "reasoning_effort",
+          "defaultEffort": "medium",
+          "efforts": [
+            {
+              "id": "low",
+              "label": "low",
+              "value": "low"
+            },
+            {
+              "id": "medium",
+              "label": "medium",
+              "value": "medium"
+            },
+            {
+              "id": "high",
+              "label": "high",
+              "value": "high"
+            }
+          ]
+        },
         {
           "id": "gemini-3.7-flash",
           "name": "Gemini 3.7 Flash (2026 最新前沿极速 Agent 旗舰)",
@@ -444,6 +769,9 @@
             }
           ]
         }
+      ],
+      "sources": [
+        "https://ai.google.dev/gemini-api/docs/models"
       ]
     },
     {
@@ -777,5 +1105,139 @@
         }
       ]
     }
-  ]
+  ],
+  "engineModels": {
+    "antigravity": [
+      {
+        "id": "gemini-4-argon-medium",
+        "name": "Gemini 4 Argon (medium)",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-argon-high",
+        "name": "Gemini 4 Argon (high)",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-argon-low",
+        "name": "Gemini 4 Argon (low)",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          }
+        ]
+      },
+      {
+        "id": "gemini-3.8-flash-high",
+        "name": "Gemini 3.8 Flash (high)",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          }
+        ]
+      },
+      {
+        "id": "gemini-3.8-flash-medium",
+        "name": "Gemini 3.8 Flash (medium)",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      },
+      {
+        "id": "gemini-3.8-flash-low",
+        "name": "Gemini 3.8 Flash (low)",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          }
+        ]
+      },
+      {
+        "id": "claude-opus-5-5-low",
+        "name": "Claude Opus 5.5 (low)",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          }
+        ]
+      },
+      {
+        "id": "claude-opus-5-5-medium",
+        "name": "Claude Opus 5.5 (medium)",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      },
+      {
+        "id": "claude-opus-5-5-high",
+        "name": "Claude Opus 5.5 (high)",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          }
+        ]
+      },
+      {
+        "id": "claude-sonnet-5-5-low",
+        "name": "Claude Sonnet 5.5 (low)",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          }
+        ]
+      },
+      {
+        "id": "claude-sonnet-5-5-medium",
+        "name": "Claude Sonnet 5.5 (medium)",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      },
+      {
+        "id": "claude-sonnet-5-5-high",
+        "name": "Claude Sonnet 5.5 (high)",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          }
+        ]
+      },
+      {
+        "id": "gpt-oss-120b-medium",
+        "name": "GPT-OSS 120B (medium)",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      }
+    ]
+  }
 }

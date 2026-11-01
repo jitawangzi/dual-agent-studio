@@ -41,8 +41,8 @@ async function prepare(w,run,input,signal,automatic=false) {
         if(!w.reusableGate(run,snapshot)||!M.gateMatches(run.testGate,await M.manifest(run.workspaceRoot,signal,run.config.reviewMaterials?.paths)))throw Error('REVIEW_RESTART_GATE_OR_SOURCE_CHANGED');
         const oldVersion=run.reviewEpoch?.version;
         const protocolMigration=oldVersion!==undefined&&oldVersion!==C.VERSION;
-        if(protocolMigration&&(oldVersion!==2||input.expectedProtocolVersion!==2))throw Error('REVIEW_RESTART_PROTOCOL_VERSION_REQUIRED: Explicit expectedProtocolVersion:2 required to discard every VERSION2 partial receipt.');
-        if(run.reviewEpoch&&run.reviewEpoch.binding!==C.binding(run,false,protocolMigration?2:C.VERSION))throw Error('REVIEW_RESTART_BINDING_CHANGED');
+        if(protocolMigration&&(![2,3].includes(oldVersion)||input.expectedProtocolVersion!==oldVersion))throw Error('REVIEW_RESTART_PROTOCOL_VERSION_REQUIRED: Explicit expectedProtocolVersion matching the old version is required to discard every old partial receipt.');
+        if(run.reviewEpoch&&run.reviewEpoch.binding!==C.binding(run,false,protocolMigration?oldVersion:C.VERSION))throw Error('REVIEW_RESTART_BINDING_CHANGED');
         // Production packer must reproduce the complete original artifact exactly.
         const material=await w.prepareReviewMaterials(run,snapshot,signal,()=>w.reviewPrompt(run,snapshot),undefined,true);
         if(!run.reviewEpoch){
@@ -89,12 +89,12 @@ async function prepare(w,run,input,signal,automatic=false) {
         w.save(run,'review_epoch_restarted',{epochId:next.id,supersededEpochId:epoch?.id||'legacy'});
 }
 async function automatic(w,run,signal) {
+    if(!require('./review-liveness').eligible(run,signal)||!run.reviewEpoch)throw Error('REVIEW_IDLE_RECOVERY_UNSAFE');
     const epoch=run.reviewEpoch,attempt=run.callLedger?.attempts.at(-1);
     if(run.idleRecovery){run.idleRecoveryHistory||=[];run.idleRecoveryHistory.push(structuredClone(run.idleRecovery));}
     run.idleRecovery={version:1,state:'PENDING',cause:run.error,failedAttemptId:attempt?.id||null,
         supersededEpochId:epoch?.id||null,requestedAt:now(),partialEvidenceAdopted:false};
     w.save(run,'review_idle_recovery_requested');
-    if(!require('./review-liveness').eligible(run,signal)||!epoch)throw Error('REVIEW_IDLE_RECOVERY_UNSAFE');
     const deadline=Math.min(epoch.deadlineUnixMs,run.livenessDeadlineUnixMs??Infinity);
     const allowance=epoch.maxCalls-epoch.callsUsed;
     const seconds=Math.floor((deadline-Date.now())/1000);

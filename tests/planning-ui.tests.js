@@ -17,7 +17,7 @@ function page({storage=new Map(),remote={draft:{revision:0,recordVersion:1,value
   const context={setTimeout,clearTimeout,document:{getElementById:id=>elements.get(id),createElement:()=>new Element(),addEventListener:(event,cb)=>loaded.push(cb)},window:{},Option:class{constructor(text,value){this.textContent=text;this.value=value;}},localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)},
     escapeHtml:v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),showToast:message=>notices.push(message),updateRunningState:b=>context.window.planningApp.setBusy(b),switchTab:()=>{},startLoop:async()=>{},
     fetch:async(url,init)=>{const body=init?.body?JSON.parse(init.body):undefined;requests.push({url,body});let data;
-      if(url==='/api/audit-capabilities')data={providers:[{id:'codex',name:'Codex',models:[{id:'model-a',name:'Model A',efforts:[{value:'high',label:'High'}]}]},{id:'claude',name:'Claude',models:[]},{id:'mock',name:'Mock',models:[]}]};
+      if(url==='/api/planning-capabilities')data={providers:[{id:'codex',name:'Codex',models:[{id:'model-a',name:'Model A',efforts:[{value:'high',label:'High'}]}]},{id:'claude',name:'Claude',models:[]},{id:'mock',name:'Mock',models:[]},{id:'antigravity',name:'Antigravity',models:[{id:'gemini-3.8-flash-medium',name:'Gemini 3.8 Flash (medium)',efforts:[{value:'medium',label:'Medium'}]}]}]};
       else if(url.includes('/api/planning?'))data=elements.get('workspaceRoot').value==='project'?records:[];
       else if(url.endsWith('/draft')){if(body){if(body.draftRevision!==remote.draft.revision)return {ok:false,json:async()=>({error:'DRAFT_VERSION_CONFLICT'})};remote.draft={revision:remote.draft.revision+1,recordVersion:1,value:body.value};}data=remote.draft;}
       else if(url.endsWith('/preview'))data={finalPlan:'Exact human plan',previewHash:'preview1'};
@@ -46,6 +46,18 @@ test('planning team model presets pass independent model and supported effort; b
   e('plannerEffort0').value='high';e('plannerEffort0').onchange();e('vaguePrompt').value='Investigate validation';e('timeoutSeconds').value='60';
   p.context.window.planningApp.setBusy(true);await p.context.window.planningApp.start();assert.equal(p.requests.filter(r=>r.url==='/api/planning').length,0);
   p.context.window.planningApp.setBusy(false);await p.context.window.planningApp.start();const body=p.requests.find(r=>r.url==='/api/planning').body;assert.equal(body.members[0].model,'model-a');assert.equal(body.members[0].reasoningEffort,'high');assert.equal(body.members[1].model,'');assert.deepEqual(p.notices,[]);
+});
+test('Antigravity team selection survives reload and is submitted with its model and effort',async()=>{
+  const p=page();await p.load();let e=id=>p.elements.get(id);
+  assert(e('plannerProvider0').children.some(o=>o.value==='antigravity'));
+  e('plannerProvider0').value='antigravity';e('plannerProvider0').onchange();
+  e('plannerPreset0').value='gemini-3.8-flash-medium';e('plannerPreset0').onchange();
+  e('plannerEffort0').value='medium';e('plannerEffort0').onchange();
+  const q=page({storage:p.storage});await q.load();e=id=>q.elements.get(id);
+  assert.equal(e('plannerProvider0').value,'antigravity');assert.equal(e('plannerModel0').value,'gemini-3.8-flash-medium');
+  e('vaguePrompt').value='Investigate validation';e('timeoutSeconds').value='60';await q.context.window.planningApp.start();
+  const member=q.requests.find(r=>r.url==='/api/planning').body.members[0];
+  assert.equal(member.provider,'antigravity');assert.equal(member.model,'gemini-3.8-flash-medium');assert.equal(member.reasoningEffort,'medium');
 });
 test('draft reload restores saved input and cross-page conflicts preserve local input until an explicit choice',async()=>{
   const p=page();await p.load();const edit=(p,value)=>p.elements.get('planningChoices').oninput({target:{dataset:{key:'reason'},value,closest:()=>({dataset:{proposal:'P-1-1'}})}});

@@ -6,13 +6,14 @@ const {createFixture}=require('./helpers/studio-fixture');
 const {invokeAgent,execute}=require('../engine/process-runner');
 const {Workflow}=require('../engine/workflow');
 const quote=value=>"'"+value.replace(/'/g,"''")+"'";
-function fixture(t,{startup=false}={}){
+function fixture(t,{startup=false,startupDelayMs=0}={}){
     const f=createFixture(t),capture=path.join(f.root,'capture.jsonl'),contexts=path.join(f.root,'fake-native-context.json'),identityFile=path.join(f.root,'fake-process-id.txt');
     const schemaCapture=path.join(f.root,'schema-capture.json');
     const script=`
 $ErrorActionPreference='Stop'
 [Console]::InputEncoding=[Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+Start-Sleep -Milliseconds ${startupDelayMs}
 $arguments=@($args)
 $schemaIndex=[Array]::IndexOf($arguments,'--json-schema')
 $schemaPath=if($schemaIndex -ge 0){$arguments[$schemaIndex+1]}else{''}
@@ -210,14 +211,47 @@ for(const repeated of [false,true])test(`real Workflow/RunStore and native AGY b
     assert.equal(saved.materialReviewProgress.parts.length,repeated?1:2);if(repeated)assert.equal(saved.history.length,0);
 });
 
-test('native identity survives a real deadline timeout; a resumed success must still confirm its identity',async t=>{
-    const f=fixture(t);
-    await assert.rejects(call({...f.request,prompt:'hang'},{timeoutMs:6000}),/EXECUTION_TIMEOUT/);
+test('deadline before native INIT cannot create a checkpoint or authorize continuation', {timeout:60000}, async t=>{
+    const f=fixture(t,{startupDelayMs:6500});let bridge,init=false;
+    await assert.rejects(call({...f.request,prompt:'hang'},{timeoutMs:6000,signal:t.signal,
+        onSpawn:proc=>{bridge=proc;},onDiagnostic:d=>{init ||= d.events.some(e=>e.kind==='INIT');}}),/EXECUTION_TIMEOUT/);
+    assert.equal(init,false);assert.equal(fs.existsSync(f.record()),false);
+    assert.throws(()=>process.kill(bridge.pid,0),/ESRCH/);
+    assert.equal(f.calls().length,0);
+    await assert.rejects(call({...f.request,requireSessionContinuation:true},{timeoutMs:45000,signal:t.signal}),/AGY_SESSION_MISSING/);
+    assert.equal(f.calls().length,0,'missing checkpoint must refuse continuation before the CLI consumes a prompt');
+    t.diagnostic(JSON.stringify({startupDelayMs:6500,absoluteTimeoutMs:6000,initReceived:init,checkpointExists:false}));
+});
+
+for(const startupDelayMs of [0,6500])test(`native identity survives a real deadline timeout; a resumed success must still confirm its identity (startup ${startupDelayMs}ms)`,{timeout:120000},async t=>{
+    const f=fixture(t,{startupDelayMs}),started=Date.now();
+    let readyAt,timeoutAt,bridge,lastDiagnostic,watchdogFired=false;
+    // Checkpoint persistence precedes the delivered public INIT. Bound cold
+    // startup independently; exercise the real deadline/owned-tree teardown
+    // only after this invocation has a real native identity to preserve.
+    await assert.rejects(call({...f.request,prompt:'hang'},{timeoutMs:45000,signal:t.signal,
+        onSpawn:proc=>{bridge=proc;},
+        onDiagnostic:d=>{
+            lastDiagnostic=d;
+            if(!readyAt&&d.events.some(e=>e.kind==='INIT')){
+                assert.equal(JSON.parse(fs.readFileSync(f.record(),'utf8')).state,'CAPTURED');
+                readyAt=Date.now();timeoutAt=readyAt+500;
+            }
+        },
+        health:()=>{if(timeoutAt&&Date.now()>=timeoutAt){watchdogFired=true;return 'EXECUTION_TIMEOUT';}}
+    }),error=>{assert.match(error.message,/^EXECUTION_TIMEOUT$/);assert.equal(error.cleanupVerified,true);return true;});
+    assert(readyAt,'timeout must follow delivered INIT and persisted checkpoint');assert(watchdogFired);
+    assert.equal(lastDiagnostic.terminalReceived,false);
+    assert.throws(()=>process.kill(bridge.pid,0),/ESRCH/);
+    assert(Date.now()-started<60000,'startup, operational timeout and owned cleanup remain bounded');
+    if(startupDelayMs)assert(readyAt-started>=startupDelayMs,'readiness exceeds the former absolute deadline');
     const id=JSON.parse(fs.readFileSync(f.record(),'utf8')).id;
     assert(!fs.existsSync(f.schemaInfo().path));assert(!fs.existsSync(path.dirname(f.schemaInfo().path)));
     assert.throws(()=>process.kill(Number(fs.readFileSync(f.identityFile,'utf8')),0),/ESRCH/);
-    const resumed=await call({...f.request,prompt:'after timeout',requireSessionContinuation:true});assert.equal(resumed.resumed,id);
-    await assert.rejects(call({...f.request,prompt:'missing-identity',requireSessionContinuation:true}),/AGY_SESSION_IDENTITY_MISSING/);
+    t.diagnostic(JSON.stringify({startupDelayMs,readyAfterMs:readyAt-started,timeoutAfterReadyMs:Date.now()-readyAt,watchdogFired}));
+    const resumed=await call({...f.request,prompt:'after timeout',requireSessionContinuation:true},{timeoutMs:45000,signal:t.signal});assert.equal(resumed.resumed,id);assert.equal(resumed.id,id);
+    assert(resumed.priorPrompts.includes('hang'));assert.equal(f.calls().at(-1).arguments[f.calls().at(-1).arguments.indexOf('--conversation')+1],id);
+    await assert.rejects(call({...f.request,prompt:'missing-identity',requireSessionContinuation:true},{timeoutMs:45000,signal:t.signal}),/AGY_SESSION_IDENTITY_MISSING/);
     assert.equal(JSON.parse(fs.readFileSync(f.record(),'utf8')).id,id);
 });
 

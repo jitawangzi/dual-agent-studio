@@ -7,6 +7,9 @@ test('HTTP planning uses real adapters, previews human decision and enforces str
   const request=async(url,body)=>{const r=await fetch(base+url,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return {code:r.status,data:await r.json()};};
   t.after(async()=>{await request('/api/stop',{});await new Promise(r=>server.close(r));assert.equal(path.dirname(root),fs.realpathSync(os.tmpdir()));fs.rmSync(root,{recursive:true,force:true});});
   const poll=async(check)=>{for(let i=0;i<600;i++){const result=await check();if(result)return result;await new Promise(r=>setTimeout(r,50));}throw new Error('Planning API timed out');};
+  const caps=await request('/api/planning-capabilities');assert.equal(caps.code,200);
+  assert(caps.data.providers.find(p=>p.id==='antigravity').models.some(m=>m.id==='gemini-3.8-flash-medium'));
+  assert(!(await request('/api/audit-capabilities')).data.providers.some(p=>p.id==='antigravity'));
   const started=await request('/api/planning',{workspaceRoot:workspace,idea:'Improve validation',members:[{name:'Design',provider:'mock'},{name:'Tests',provider:'mock'}]});assert.equal(started.code,202);const id=started.data.discussionId;
   assert.equal((await request('/api/status')).data.activePlanningId,id);assert.equal((await request('/api/audits',{})).code,409);assert.equal((await request('/api/discuss',{})).code,409);
   const record=await poll(async()=>{const {data}=await request('/api/planning/'+id);return data.status!=='RUNNING'?data:null;});assert.equal(record.status,'READY',record.error);

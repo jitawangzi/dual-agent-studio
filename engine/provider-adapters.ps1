@@ -9,7 +9,7 @@ function Invoke-AgentText {
         [ValidateRange(1, 86400000)][int]$TimeoutMilliseconds = 1800000,
         [ValidateRange(0, [long]::MaxValue)][long]$DeadlineUnixMs = 0,
         [bool]$RequireSessionContinuation = $false,
-        [string]$ResponseSchemaPath, [string]$ReviewOutputKind = 'review', [bool]$WholeChangeReview = $false
+        [string]$ResponseSchemaPath, [string]$ReviewOutputKind = 'review', [bool]$WholeChangeReview = $false, [string[]]$WholeChangeIds
     )
     $localDeadline = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $TimeoutMilliseconds
     if ($DeadlineUnixMs -eq 0 -or $localDeadline -lt $DeadlineUnixMs) { $DeadlineUnixMs = $localDeadline }
@@ -110,8 +110,9 @@ function Invoke-AgentText {
     $ownedSchemaDirectory = $null; $agyReviewOutput = $null
     try {
         if ($providerName -eq 'antigravity' -and $Role -eq 'review') {
+            if ($WholeChangeReview) { $envMap['GIT_OPTIONAL_LOCKS'] = '0' }
             . (Join-Path $PSScriptRoot 'agy-review-output.ps1')
-            $agyReviewOutput = Get-AgyReviewOutput -Kind $ReviewOutputKind
+            $agyReviewOutput = Get-AgyReviewOutput -Kind $ReviewOutputKind -WholeChangeIds $WholeChangeIds
             if (-not $PSBoundParameters.ContainsKey('ResponseSchemaPath')) {
                 # Direct PowerShell callers own their file; JS bridge callers own
                 # theirs until the bridge AND native child have actually exited.
@@ -210,6 +211,7 @@ function Invoke-AgentText {
                 }
                 if ($Model) { $arguments += @('--model', $Model) }
                 $effort = Format-CopilotReasoningEffort $ReasoningEffort
+                if ($ReasoningEffort -eq 'ultra') { $effort = 'ultra' }
                 if ($effort) { $arguments += @('-c', "model_reasoning_effort=`"$effort`"") }
                 $lastMessageFile = [IO.Path]::GetTempFileName()
                 $arguments += @('--output-last-message', $lastMessageFile, '-')
@@ -223,7 +225,10 @@ function Invoke-AgentText {
                 $stdin = ''
             }
             'antigravity' {
-                $arguments = @('--dangerously-skip-permissions', '--print-timeout', '25m', '--print', '')
+                # Stream input preserves multiline prompts without asking the agent to
+                # read a temporary file outside the target repository's read-only roots.
+                $arguments = @('--dangerously-skip-permissions', '--print-timeout', '25m', '--input-format', 'stream-json', '--output-format', 'stream-json', '--print=')
+                $stdin = (@{ event = 'user'; message = @{ role = 'user'; content = $Prompt } } | ConvertTo-Json -Depth 4 -Compress) + "`n"
                 if ($Model) { $arguments += @('--model', $Model) }
                 $effort = Format-AgyReasoningEffort $ReasoningEffort
                 if ($effort) { $arguments += @('--effort', $effort) }

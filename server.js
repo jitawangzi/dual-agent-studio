@@ -11,7 +11,7 @@ const { Workflow, sourceSnapshot } = require('./engine/workflow');
 const {closureView}=require('./engine/audit-closure');
 const { invokeAgent } = require('./engine/process-runner');
 const { AuditWorkflow } = require('./engine/audit-workflow');
-const { auditCapabilities } = require('./engine/audit-config');
+const { auditCapabilities, planningCapabilities } = require('./engine/audit-config');
 const { AgentHealth } = require('./engine/agent-health');
 const { AuditTemplates } = require('./engine/audit-templates');
 const { presentAudit } = require('./engine/audit-triage');
@@ -791,6 +791,9 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/audit-capabilities' && req.method === 'GET') {
         sendJson(res, 200, auditCapabilities(getModelsConfig())); return;
+    }
+    if (pathname === '/api/planning-capabilities' && req.method === 'GET') {
+        sendJson(res, 200, planningCapabilities(getModelsConfig())); return;
     }
     if (pathname === '/api/agent-health' && req.method === 'POST') {
         try {
