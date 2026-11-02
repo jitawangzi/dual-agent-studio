@@ -55,8 +55,9 @@ function applyReview(run, report, snapshot) {
         const acceptance = requiredText(finding.acceptance, 'acceptance');
         if (!['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(finding.severity)) throw new Error('INVALID_SEVERITY');
         const fingerprint = hash(`${file.toLowerCase()}\n${problem.toLowerCase().replace(/\s+/g, ' ')}`);
-        let bug = finding.id ? run.bugs.find(b => b.id === finding.id) : run.bugs.find(b => b.fingerprint === fingerprint);
-        if (finding.id && !bug) throw new Error('UNKNOWN_BUG_ID');
+        const isExistingBugId = typeof finding.id === 'string' && /^BUG-\d+$/i.test(finding.id);
+        let bug = isExistingBugId ? run.bugs.find(b => b.id.toUpperCase() === finding.id.toUpperCase()) : run.bugs.find(b => b.fingerprint === fingerprint);
+        if (isExistingBugId && !bug) throw new Error('UNKNOWN_BUG_ID');
         if (!bug) {
             bug = { id: `BUG-${String(run.bugs.length + 1).padStart(4, '0')}`, fingerprint,
                 firstSeenRound: run.round, status: 'OPEN', history: [] };
