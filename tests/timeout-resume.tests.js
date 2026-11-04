@@ -340,7 +340,7 @@ $isResume = $arguments -contains 'resume' -and $arguments -contains 'native-chec
     assert(readyAt, 'the timeout must follow actual native INIT, not cold startup');
     assert(watchdogFired, 'the readiness-relative watchdog must trigger before the absolute startup bound');
     assert.equal(lastDiagnostic.terminalReceived, false, 'timeout must interrupt an unfinished native turn');
-    assert.throws(() => process.kill(bridge.pid, 0), /ESRCH/);
+    assert(bridge.exitCode !== null || bridge.signalCode !== null, "the original bridge ChildProcess must have exited");
     const nativePid = Number(fs.readFileSync(path.join(f.root, 'native.pid'), 'utf8'));
     assert(Number.isInteger(nativePid) && nativePid > 0);
     assert.throws(() => process.kill(nativePid, 0), /ESRCH/);
@@ -471,15 +471,24 @@ for (const staysAlive of [false, true]) {
         fs.writeFileSync(script, `
 . ${quote(path.join(__dirname, '../engine/orchestrator-lib.ps1'))}
 if($IsWindows){Add-Type -Path ${quote(path.join(__dirname, '../engine/cli-process-job.cs'))}}
-# This test measures callback starvation with delivered lines. Compile both
-# helpers before its 400 ms exercise; cold startup remains in production's
-# absolute deadline and is covered separately by the transport tests.
+# Exercise the production function with only its wall-clock reads substituted.
+# Real process, pipes and callback loop remain unchanged. Freeze time through
+# startup, then advance 20ms per delivered line: cold child scheduling must not
+# turn this callback-drain test into a zero-callback startup timeout. Absolute
+# real-time startup/transport deadlines are tested separately above.
 Add-Type -Path ${quote(path.join(__dirname, '../engine/cli-pipe-reader.cs'))}
+$production = (Get-Command Invoke-CliWithTimeout).ScriptBlock.ToString()
+$clockExpression = '[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()'
+if(-not $production.Contains($clockExpression)){throw 'CLOCK_SUBSTITUTION_MISSING'}
+function Get-FixtureUnixMs { return $script:fixtureNow }
+# Keep the C# job's independent real-time cleanup clock within its normal bound.
+$script:fixtureNow = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 60000
+Set-Item Function:\\Invoke-CliWithTimeout ([scriptblock]::Create($production.Replace($clockExpression,'(Get-FixtureUnixMs)')))
 $script:seen = 0
 $failure = ''
 $clock = [Diagnostics.Stopwatch]::StartNew()
 try {
-    $null = Invoke-CliWithTimeout -ExecutablePath ${quote(process.execPath)} -Arguments @(${quote(cli)}) -WorkingDirectory ${quote(f.workspace)} -TimeoutMilliseconds 400 -OnStdoutLine { param($line); $script:seen++; Start-Sleep -Milliseconds 20 }
+    $null = Invoke-CliWithTimeout -ExecutablePath ${quote(process.execPath)} -Arguments @(${quote(cli)}) -WorkingDirectory ${quote(f.workspace)} -TimeoutMilliseconds 400 -OnStdoutLine { param($line); $script:seen++; $script:fixtureNow += 20; Start-Sleep -Milliseconds 20 }
 } catch { $failure = $_.Exception.Message }
 [IO.File]::WriteAllText(${quote(resultFile)}, (@{ seen = $script:seen; failure = $failure; elapsed = $clock.ElapsedMilliseconds } | ConvertTo-Json -Compress))
 `);
@@ -487,8 +496,8 @@ try {
         assert.equal(result.code, 0, result.stderr);
         const drained = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
         t.diagnostic(JSON.stringify(drained));
-        assert.match(drained.failure, /EXECUTION_TIMEOUT/);
-        assert(drained.seen > 0 && drained.seen < 120, JSON.stringify(drained));
+        assert.match(drained.failure, /EXECUTION_TIMEOUT.*stdout callback exceeded its deadline/);
+        assert.equal(drained.seen, 20, JSON.stringify(drained));
         assert(drained.elapsed < 2500, JSON.stringify(drained));
         assert(fs.existsSync(identity), 'the measured child actually started');
         assert.throws(() => process.kill(Number(fs.readFileSync(identity, 'utf8')), 0), /ESRCH/);

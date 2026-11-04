@@ -15,7 +15,15 @@ function atomicJson(file, value) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const temp = `${file}.tmp_${crypto.randomUUID()}`;
     fs.writeFileSync(temp, JSON.stringify(value, null, 2), 'utf8');
-    fs.renameSync(temp, file);
+    // Windows readers can briefly deny atomic replacement. Retry only the same
+    // prepared bytes; never rerun a workflow/call or discard failed evidence.
+    for (let attempt = 0; ; attempt++) {
+        try { fs.renameSync(temp, file); return; }
+        catch (error) {
+            if (process.platform !== 'win32' || attempt >= 3 || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * 2 ** attempt);
+        }
+    }
 }
 class RunStore {
     constructor(root) {

@@ -196,7 +196,10 @@ test('HTTP whole-mode controller configuration parks, releases and returns one n
     const f=fixture(t),old=process.env.STUDIO_DATA_DIR;process.env.STUDIO_DATA_DIR=path.join(f.root,'http-store');
     const {server}=require('../server');await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
     const base=`http://127.0.0.1:${server.address().port}`;
-    const request=async(route,body)=>{const r=await fetch(base+route,body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});return {code:r.status,value:await r.json()};};
+    // Each loopback request owns its connection. Long synchronous Git/material
+    // reads in this same process must not race a pooled socket's idle expiry.
+    // A failed request still fails this test immediately, with its actual cause.
+    const request=async(route,body)=>{try{const r=await fetch(base+route,body===undefined?{headers:{Connection:'close'}}:{method:'POST',headers:{'Content-Type':'application/json',Connection:'close'},body:JSON.stringify(body)});return {code:r.status,value:await r.json()};}catch(error){t.diagnostic(JSON.stringify({route,serverListening:server.listening,error:error.message,cause:error.cause?.message,code:error.cause?.code}));throw error;}};
     t.after(async()=>{await request('/api/stop',{});await new Promise(resolve=>server.close(resolve));if(old===undefined)delete process.env.STUDIO_DATA_DIR;else process.env.STUDIO_DATA_DIR=old;});
     const poll=async id=>{const deadline=Date.now()+60000;while(Date.now()<deadline){const r=await request('/api/runs/'+id);if(r.value.status!=='RUNNING'&&r.value.status!=='CREATED')return r.value;await new Promise(resolve=>setTimeout(resolve,100));}throw Error('WHOLE_HTTP_FIXTURE_TIMEOUT');};
     const created=await request('/api/runs',{...f.config,controllerManagedReview:true,reviewMode:undefined});assert.equal(created.code,202,JSON.stringify(created.value));
@@ -206,8 +209,8 @@ test('HTTP whole-mode controller configuration parks, releases and returns one n
     const final=await poll(parked.id);assert.equal(final.status,'APPROVED',final.error);assert.equal(final.lastReview.reviewMode,W.MODE);assert.equal(f.calls().length,1);
 });
 test('real local SVN working copy is explicitly rejected, never silently reviewed as partial Git scope',t=>{
-    const f=createFixture(t),local=fs.mkdtempSync(path.join(process.cwd(),'.studio','whole-svn-')),repo=path.join(local,'svn-repository');
-    t.after(()=>{assert.equal(path.dirname(local),path.join(process.cwd(),'.studio'));fs.rmSync(local,{recursive:true,force:true});});
+    const f=createFixture(t),local=fs.mkdtempSync(path.join(f.root,'whole-svn-')),repo=path.join(local,'svn-repository');
+    assert.equal(path.dirname(local),f.root); // retained and removed by the owned fixture hook
     const tool=(name,args)=>spawnSync(name,args,{encoding:'utf8',windowsHide:true,timeout:30000});
     const probe=tool('svnadmin',['--version','--quiet']);if(probe.error?.code==='ENOENT'){t.skip('SVN tools unavailable; runtime route explicitly fails unsupported');return;}
     assert.equal(tool('svnadmin',['create',repo]).status,0);
@@ -339,7 +342,7 @@ test('tracked reserved mirror contamination fails from every bound owner before 
 });
 
 test('whole contract requires explicit exact acknowledgements with JS/PowerShell schema parity',()=>{
-    const {reviewOutput}=require('../engine/agy-review-output'),ids=['change-1','change-2'],schema=reviewOutput('whole',ids).schema;
+    const {reviewOutput}=require('../engine/agy-review-output.js'),ids=['change-1','change-2'],schema=reviewOutput('whole',ids).schema;
     const ps=spawnSync('pwsh',['-NoProfile','-Command',". ./engine/agy-review-output.ps1; (Get-AgyReviewOutput -Kind whole -WholeChangeIds @('change-1','change-2')).Schema | ConvertTo-Json -Depth 60 -Compress"],{cwd:path.resolve(__dirname,'..'),encoding:'utf8',windowsHide:true});
     assert.equal(ps.status,0,ps.stderr);assert.deepEqual(JSON.parse(ps.stdout),schema);
     assert(schema.required.includes('acceptedLimitations'));assert.deepEqual(schema.properties.acceptedLimitations.items.enum,W.ENVIRONMENT_LIMITATIONS);
@@ -365,7 +368,7 @@ test('whole contract requires explicit exact acknowledgements with JS/PowerShell
 test('snapshot Git reads prevent reproducible stat-cache refresh without relying on inherited environment',t=>{
     const f=createFixture(t),S=require('../engine/whole-review-stage');
     const roots=[f.workspace,...['server','.ai-sop','protocol','.ai-workspace/specs'].map(p=>path.join(f.workspace,p))];
-    for(const root of roots){fs.mkdirSync(root,{recursive:true});fs.writeFileSync(path.join(root,'tracked.txt'),'original public fixture\n');fs.writeFileSync(path.join(root,'deleted.txt'),'prior deletion\n');init(root);}
+    for(const root of roots){fs.mkdirSync(root,{recursive:true});fs.writeFileSync(path.join(root,'tracked.txt'),'original public fixture\n');fs.writeFileSync(path.join(root,'stat-only.txt'),'unchanged public fixture\n');fs.writeFileSync(path.join(root,'deleted.txt'),'prior deletion\n');init(root);}
     const repositoryArgs=[roots[4]],directory=path.join(f.root,'material');fs.mkdirSync(directory);
     // Native read-tree constructs a valid zero-stat cache, exactly the class of
     // cache in the failed historical evidence. Only these owned repos are changed.
@@ -387,6 +390,11 @@ test('snapshot Git reads prevent reproducible stat-cache refresh without relying
         fs.writeFileSync(path.join(root,'untracked.txt'),'prior new\n');fs.writeFileSync(path.join(root,'intent.txt'),'intent fixture\n');git(root,['add','-N','intent.txt']);
         fs.writeFileSync(path.join(root,'skip.txt'),'skip fixture\n');git(root,['add','skip.txt']);git(root,['update-index','--skip-worktree','skip.txt']);
         fs.unlinkSync(path.join(root,'deleted.txt'));
+        // add may refresh unchanged entries. Make one content-identical entry
+        // deterministically stat-dirty AFTER all index writes, before capture.
+        // Content changes alone do not trigger diff's auto-refresh writeback.
+        const same=path.join(root,'stat-only.txt'),stat=fs.statSync(same);
+        fs.utimesSync(same,stat.atime,new Date(stat.mtimeMs+5000));
     }
     const run={workspaceRoot:f.workspace,config:{reviewRepositories:repositoryArgs},round:1,taskPrompt:'public fixture',bugs:[]};
     W.baseline(run,directory);fs.appendFileSync(path.join(f.workspace,'tracked.txt'),'task change\n');
@@ -395,17 +403,27 @@ test('snapshot Git reads prevent reproducible stat-cache refresh without relying
     const receipt=S.stage(run,directory,material,W.read(directory,run.wholeTaskBaseline));
     const mapping=JSON.parse(fs.readFileSync(path.join(receipt.directory,'git-read.json')));assert.equal(mapping.repositories.length,5);
     for(const [i,repo] of mapping.repositories.entries()){
-        const source=current.roots.find(r=>r.root===repo.root),copy=fs.readFileSync(path.join(receipt.directory,repo.index));assert.equal(crypto.createHash('sha256').update(copy).digest('hex'),source.indexBackup.sha256);
-        const controlIndex=path.join(f.root,'control-'+i+'.index');fs.writeFileSync(controlIndex,copy);
-        const refreshed=spawnSync('git',['--no-optional-locks','-c','diff.autoRefreshIndex=true','diff','--no-ext-diff','--no-textconv'],{cwd:repo.root,env:{...process.env,GIT_OPTIONAL_LOCKS:'0',GIT_INDEX_FILE:controlIndex},windowsHide:true,encoding:'utf8'});
-        assert.equal(refreshed.status,0,refreshed.stderr);assert.notDeepEqual(fs.readFileSync(controlIndex),copy,'diff auto refresh control must rewrite only its disposable index');
-        const env={...process.env,GIT_OPTIONAL_LOCKS:'1',GIT_INDEX_FILE:'invalid-inherited-index',GIT_DIR:'invalid-inherited-dir',GIT_WORK_TREE:'invalid-inherited-tree'};
+        const source=current.roots.find(r=>r.root===repo.root),copy=fs.readFileSync(path.join(receipt.directory,repo.index)),stageBefore=W.command(repo.root,['ls-files','--stage','-z']);assert.equal(crypto.createHash('sha256').update(copy).digest('hex'),source.indexBackup.sha256);
+        for(const optionalLocks of ['0','1'])for(const autoRefresh of ['false','true'])for(const file of ['tracked.txt','stat-only.txt']){
+            const controlIndex=path.join(f.root,`control-${i}-${optionalLocks}-${autoRefresh}-${file}.index`);fs.writeFileSync(controlIndex,copy);
+            const refreshed=spawnSync('git',[...(optionalLocks==='0'?['--no-optional-locks']:[]),'-c',`diff.autoRefreshIndex=${autoRefresh}`,'diff','--no-ext-diff','--no-textconv','--',file],{cwd:repo.root,env:{...process.env,GIT_OPTIONAL_LOCKS:optionalLocks,GIT_INDEX_FILE:controlIndex},windowsHide:true,encoding:'utf8'});
+            assert.equal(refreshed.status,0,refreshed.stderr);
+            const rawChanged=!fs.readFileSync(controlIndex).equals(copy),expected=autoRefresh==='true'&&file==='stat-only.txt';
+            assert.equal(rawChanged,expected,`diff control ${optionalLocks}/${autoRefresh}/${file}: only stat-dirty unchanged content auto-refreshes, even with optional locks off`);
+            if(file==='tracked.txt')assert.match(refreshed.stdout,/worktree fixture/);else assert.equal(refreshed.stdout,'');
+            const entries=spawnSync('git',['ls-files','--stage','-z'],{cwd:repo.root,env:{...process.env,GIT_INDEX_FILE:controlIndex},windowsHide:true});
+            assert.equal(entries.status,0,entries.stderr?.toString());assert.deepEqual(entries.stdout,stageBefore,'control refresh must preserve staged entries');
+            assert.deepEqual(W.command(repo.root,['ls-files','--stage','-z']),stageBefore);
+            control.push({root:repo.root,operation:'diff',optionalLocks,autoRefresh,file,rawChanged});
+        }
+        const env={...process.env,GIT_OPTIONAL_LOCKS:'1',GIT_INDEX_FILE:'invalid-inherited-index',GIT_DIR:'invalid-inherited-dir',GIT_WORK_TREE:'invalid-inherited-tree',GIT_CONFIG_COUNT:'1',GIT_CONFIG_KEY_0:'diff.autoRefreshIndex',GIT_CONFIG_VALUE_0:'true'};
         for(const operation of ['status','diff','staged','entries']){
             const read=spawnSync(process.execPath,[path.join(receipt.directory,'git-read.js'),String(i),operation],{cwd:f.root,env,windowsHide:true,encoding:'utf8'});assert.equal(read.status,0,read.stderr);
             assert.deepEqual(fs.readFileSync(path.join(receipt.directory,repo.index)),copy,repo.root+' '+operation+' mutated snapshot');
-            if(operation==='diff')assert.match(read.stdout,/worktree fixture/);
-            if(operation==='staged')assert.match(read.stdout,/staged fixture/);
-            if(operation==='entries')assert.match(read.stdout,/S .*skip\.txt/);
+            if(operation==='status'){assert.match(read.stdout,/ A intent\.txt/);assert.match(read.stdout,/\?\? untracked\.txt/);assert.match(read.stdout,/ D deleted\.txt/);}
+            if(operation==='diff'){assert.match(read.stdout,/worktree fixture/);assert.match(read.stdout,/intent fixture/);assert.match(read.stdout,/-prior deletion/);assert(!read.stdout.includes('stat-only.txt'));}
+            if(operation==='staged'){assert.match(read.stdout,/staged fixture/);assert.match(read.stdout,/skip fixture/);assert(!read.stdout.includes('worktree fixture'));}
+            if(operation==='entries'){assert.match(read.stdout,/S .*skip\.txt/);assert.match(read.stdout,/H .* 0\s+intent\.txt/);}
         }
     }
     assert.equal(W.capture(f.workspace,repositoryArgs,directory,[],[receipt]).identity,current.identity);S.verify(f.workspace,receipt);

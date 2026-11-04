@@ -9,9 +9,12 @@ function createFixture(t) {
     const workspace = path.join(root, 'project');
     fs.mkdirSync(workspace);
     fs.writeFileSync(path.join(workspace, 'app.js'), 'const value=1;\n');
-    t.after(() => {
+    t.after(async () => {
         if (path.dirname(root) !== fs.realpathSync(os.tmpdir())) throw Error('UNSAFE_TEST_ROOT');
-        fs.rmSync(root, { recursive: true, force: true });
+        // A closed Windows process can briefly retain its working-directory
+        // handle. Yield during bounded filesystem-only retries; a persistent
+        // lock still fails teardown and never replays the test/provider.
+        await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
     });
     return {
         root,

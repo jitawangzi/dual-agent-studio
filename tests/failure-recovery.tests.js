@@ -38,7 +38,18 @@ test('interrupted correction cannot gain another provider call through manual ph
     assert.equal(saved.status,'FAILED');assert.equal(calls,2);assert.deepEqual(x.counts(),{devs:1,gates:1});assert.equal(saved.reviewOutputRecovery[0].correctionsUsed,1);
 });
 test('a valid corrected receipt arriving after the original deadline fails closed',async t=>{
-    let calls=0;const x=setup(t,async req=>{calls++;if(calls===1)return response(req,true);await new Promise(r=>setTimeout(r,1100));return response(req);},{timeoutSeconds:1});
+    // Freeze wall time through setup/persistence, then cross the actual original
+    // deadline inside the correction. Machine load must not expire the first call
+    // before this test reaches the late-response behavior it is checking.
+    let clock=Date.now(),calls=0,originalDeadline;
+    t.mock.method(Date,'now',()=>clock);
+    const x=setup(t,async(req,opts)=>{
+        calls++;
+        if(calls===1){originalDeadline=opts.deadlineUnixMs;return response(req,true);}
+        assert.equal(opts.deadlineUnixMs,originalDeadline);
+        clock=originalDeadline+1;
+        return response(req);
+    },{timeoutSeconds:1});
     const saved=await x.finish();assert.equal(calls,2);assert.equal(saved.status,'FAILED');assert.match(saved.error,/EXECUTION_TIMEOUT/);assert.equal(saved.history.length,0);assert.equal(saved.materialReviewProgress.parts.length,0);assert.equal(saved.callLedger.attempts.at(-1).status,'TIMED_OUT');
 });
 for(const mode of ['source','config','confirmation','evidence','cancel','budget','deadline','permission','binding','quota','arguments','timeout'])test(`correction blocks ${mode} without DEV/test replay`,async t=>{

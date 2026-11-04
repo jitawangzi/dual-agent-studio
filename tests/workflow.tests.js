@@ -109,6 +109,41 @@ test('omitted bugs never disappear; new findings reset clean streak and recurrin
     assert.equal(run.bugs[0].status, 'REOPENED'); assert.equal(run.bugs[1].id, 'BUG-0002'); assert.equal(run.cleanRounds, 0);
 });
 
+test('arbitrary finding identifiers deduplicate by fingerprint and retain canonical closure identity', () => {
+    const run = { mode: 'audit', bugs: [], history: [], round: 1, cleanRounds: 0, testGate: { status: 'PASS', snapshot: 'x' } };
+    applyReview(run, review({ verdict: 'REJECTED', issues: [bug({ id: 'finding-alpha' })] }), 'x');
+    assert.equal(run.bugs[0].id, 'BUG-0001');
+    applyReview(run, review({ issues: [bug({ id: 'another-native-id', file: 'APP.js', problem: 'Missing   null check' })] }), 'x');
+    assert.equal(run.bugs.length, 1);assert.equal(run.bugs[0].history.length, 2);
+    assert.equal(run.bugs[0].id, 'BUG-0001');assert.equal(run.bugs[0].status, 'OPEN');
+    for(const id of ['finding-alpha', 'another-native-id', 'bug-0001', 'BUG-9999']){
+        const copy=structuredClone(run);
+        assert.throws(()=>applyReview(copy,review({verifications:[{id,result:'RESOLVED',evidence:'alias is not a ledger identity'}]}),'x'),/INVALID_BUG_VERIFICATION/);
+        assert.equal(copy.bugs[0].status,'OPEN');
+    }
+    const stale=structuredClone(run);stale.testGate.snapshot='old';
+    assert.throws(()=>applyReview(stale,review({verifications:[{id:'BUG-0001',result:'RESOLVED',evidence:'stale gate'}]}),'x'),/UNVERIFIED_BUG_CLOSURE/);
+    assert.equal(stale.bugs[0].status,'OPEN');
+    applyReview(run, review({ verifications: [{ id: 'BUG-0001', result: 'RESOLVED', evidence: 'Independent fixture verification on the exact gate snapshot' }] }), 'x');
+    assert.equal(run.bugs[0].status,'VERIFIED_CLOSED');
+    applyReview(run,review({issues:[bug({id:'new-native-label'})]}),'x');
+    assert.equal(run.bugs.length,1);assert.equal(run.bugs[0].id,'BUG-0001');assert.equal(run.bugs[0].status,'REOPENED');
+    applyReview(run,review({issues:[bug({id:'bug-0001'})]}),'x');assert.equal(run.bugs.length,1);
+    applyReview(run,review({issues:[bug({id:'finding-alpha',problem:'Overflow',evidence:'large input overflows'})]}),'x');
+    assert.deepEqual(run.bugs.map(b=>b.id),['BUG-0001','BUG-0002']);
+});
+
+test('unknown BUG identities fail closed and arbitrary duplicate findings cannot create aliases', () => {
+    const empty=()=>({mode:'audit',bugs:[],history:[],round:1,cleanRounds:0,testGate:{status:'PASS',snapshot:'x'}});
+    for(const id of ['BUG-9999','bug-0001','BuG-42']){
+        const run=empty();assert.throws(()=>applyReview(run,review({issues:[bug({id})]}),'x'),/UNKNOWN_BUG_ID/);
+        assert.deepEqual(run.bugs,[]);assert.equal(run.cleanRounds,0);
+    }
+    const run=empty();
+    assert.throws(()=>applyReview(run,review({issues:[bug({id:'native-a'}),bug({id:'native-b'})]}),'x'),/DUPLICATE_FINDING/);
+    assert.equal(run.bugs.length,1);assert.equal(run.bugs[0].id,'BUG-0001');assert.equal(run.cleanRounds,0);
+});
+
 test('partial or contradictory review cannot close any bugs', async t => {
     const { store, workspace } = fixture(t); let n = 0;
     const engine = new Workflow(store, { command: pass, snapshot: async () => 'v1', agent: async request => {
@@ -261,6 +296,9 @@ test('2.7 forged execution evidence fails review without approving or closing bu
 test('Workflow budget timeout terminates child process before releasing lease and prevents late writes', async t => {
     const { store, workspace } = fixture(t);
     const marker = path.join(workspace, 'late-write-test.txt');
+    const released = path.join(workspace, 'lease-released.txt');
+    let ready = false;
+    let childOutput = '';
     let pid;
     let invocation;
     let guardWasBusyBeforeEnd = false;
@@ -268,8 +306,12 @@ test('Workflow budget timeout terminates child process before releasing lease an
         snapshot: async () => 'snap',
         command: pass,
         agent: async (_, options) => {
-            invocation = execute(process.execPath, ['-e', `setTimeout(() => { require('fs').writeFileSync(${JSON.stringify(marker)}, 'late write'); console.log('{}'); }, 2000);`], {
+            // A write before cancellation is not a late write. Arm the real
+            // child on lease release so helper scheduling cannot turn this
+            // teardown check into a race against an arbitrary two-second timer.
+            invocation = execute(process.execPath, ['-e', `const fs=require('fs');console.log('READY');setInterval(() => { if(fs.existsSync(${JSON.stringify(released)}))fs.writeFileSync(${JSON.stringify(marker)}, 'late write'); }, 5);`], {
                 ...options,
+                onOutput: text => { childOutput += text; ready = childOutput.includes('READY'); },
                 onSpawn: p => {
                     pid = p.pid;
                     options.onSpawn?.(p);
@@ -288,6 +330,7 @@ test('Workflow budget timeout terminates child process before releasing lease an
     engine.launch(run);
     guardWasBusyBeforeEnd = store.guard.isBusy();
     await engine.active.promise;
+    fs.writeFileSync(released, 'original lease released');
 
     let alive = true;
     try {
@@ -297,6 +340,7 @@ test('Workflow budget timeout terminates child process before releasing lease an
     }
 
     assert.equal(guardWasBusyBeforeEnd, true, 'guard must be busy during execution');
+    assert.equal(ready, true, 'real child must be ready to attempt a write when the lease is released');
     assert.equal(alive, false, 'child process must be terminated before workflow promise resolves');
     assert.equal(store.guard.isBusy(), false, 'guard must be released after process exit');
     assert.equal(fs.existsSync(marker), false, 'marker file must not exist at workflow completion');

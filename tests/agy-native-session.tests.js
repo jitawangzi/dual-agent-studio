@@ -216,7 +216,7 @@ test('deadline before native INIT cannot create a checkpoint or authorize contin
     await assert.rejects(call({...f.request,prompt:'hang'},{timeoutMs:6000,signal:t.signal,
         onSpawn:proc=>{bridge=proc;},onDiagnostic:d=>{init ||= d.events.some(e=>e.kind==='INIT');}}),/EXECUTION_TIMEOUT/);
     assert.equal(init,false);assert.equal(fs.existsSync(f.record()),false);
-    assert.throws(()=>process.kill(bridge.pid,0),/ESRCH/);
+    assert(bridge.exitCode!==null||bridge.signalCode!==null,"the original bridge ChildProcess must have exited");
     assert.equal(f.calls().length,0);
     await assert.rejects(call({...f.request,requireSessionContinuation:true},{timeoutMs:45000,signal:t.signal}),/AGY_SESSION_MISSING/);
     assert.equal(f.calls().length,0,'missing checkpoint must refuse continuation before the CLI consumes a prompt');
@@ -242,7 +242,7 @@ for(const startupDelayMs of [0,6500])test(`native identity survives a real deadl
     }),error=>{assert.match(error.message,/^EXECUTION_TIMEOUT$/);assert.equal(error.cleanupVerified,true);return true;});
     assert(readyAt,'timeout must follow delivered INIT and persisted checkpoint');assert(watchdogFired);
     assert.equal(lastDiagnostic.terminalReceived,false);
-    assert.throws(()=>process.kill(bridge.pid,0),/ESRCH/);
+    assert(bridge.exitCode!==null||bridge.signalCode!==null,"the original bridge ChildProcess must have exited");
     assert(Date.now()-started<60000,'startup, operational timeout and owned cleanup remain bounded');
     if(startupDelayMs)assert(readyAt-started>=startupDelayMs,'readiness exceeds the former absolute deadline');
     const id=JSON.parse(fs.readFileSync(f.record(),'utf8')).id;
@@ -272,7 +272,7 @@ test('cancellation during pending large stdin preserves early native checkpoint 
     await waitFor(()=>fs.existsSync(f.record()));const record=JSON.parse(fs.readFileSync(f.record(),'utf8'));assert.equal(record.state,'CAPTURED');
     assert.equal(f.calls().length,0,'checkpoint persisted before stdin consumption');
     const schemaFile=f.schemaInfo().path;assert(fs.existsSync(schemaFile),'schema stays available while child is alive');
-    abort.abort();await rejected;assert.throws(()=>process.kill(bridge.pid,0),/ESRCH/);
+    abort.abort();await rejected;assert(bridge.exitCode!==null||bridge.signalCode!==null,"the original bridge ChildProcess must have exited");
     assert(!fs.existsSync(schemaFile));assert(!fs.existsSync(path.dirname(schemaFile)));
     const fakePid=Number(fs.readFileSync(f.identityFile,'utf8'));assert.throws(()=>process.kill(fakePid,0),/ESRCH/);
     assert.equal(JSON.parse(fs.readFileSync(f.record(),'utf8')).id,record.id);assert.equal(f.calls().length,0);

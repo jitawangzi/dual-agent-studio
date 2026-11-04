@@ -54,6 +54,13 @@ function terminateProcessTree(child) {
         });
         helper.once('error', error => finish(error));
         helper.once('close', async code => {
+            // The original ChildProcess can exit while this helper starts. A
+            // reused PID is correctly refused before READY/GO; the original
+            // exit event then proves only that our child has already exited.
+            // Do not turn this into native exit/EOF or descendant-cleanup proof.
+            if (code !== 0 && !sent && state.exited && /PROCESS_TREE_IDENTITY_MISMATCH:/.test(stderr)) {
+                return finish(null, { alreadyExited: true });
+            }
             if (code !== 0) return finish(new Error(`PROCESS_TREE_CLEANUP_FAILED (${code}): ${stderr.trim()}`));
             try {
                 const result = JSON.parse(stdout.trim().split(/\r?\n/).at(-1));
