@@ -23,6 +23,22 @@
         </div>
       </div>
       <div class="header-status">
+        <div class="view-mode-switch" role="group" aria-label="视图模式">
+          <button id="btnViewFocus" class="btn btn-sm view-mode-btn active" type="button" title="3 大核心场景一键直达，零填表干扰">✨ 极简工作台</button>
+          <button id="btnViewExpert" class="btn btn-sm view-mode-btn" type="button" title="展开全部 7 个专业标签与底层参数">🔧 专家驾驶舱</button>
+        </div>
+        <select id="themeSelect" class="theme-select" aria-label="界面主题" title="切换界面主题">
+          <option value="dark">🌙 深邃暗夜</option>
+          <option value="light-clean">☀️ 极简纯白</option>
+          <option value="light-warm">📄 暖纸护眼</option>
+          <option value="light-sky">🌤️ 清新晴蓝</option>
+        </select>
+        <select id="fontSizeSelect" class="theme-select" aria-label="字体大小" title="调整界面字号">
+          <option value="normal">🔤 标准字号</option>
+          <option value="large">🔤 偏大字号</option>
+          <option value="xlarge">🔤 超大字号</option>
+        </select>
+        <button id="btnOpenProfiles" class="btn btn-sm btn-secondary" type="button">🎛️ 团队预设</button>
         <button class="btn btn-sm btn-secondary" onclick="openStorageMaintenance()">🗄️ 存储维护</button>
         <button class="btn btn-sm btn-secondary" onclick="openModelManager()">⚙️ 模型字典管理</button>
         <div id="statusBadge" class="status-badge idle">
@@ -34,6 +50,107 @@
         </div>
       </div>
     </header>
+
+    <!-- FOCUS MODE WORKBENCH (DEFAULT SIMPLE EXPERIENCE) -->
+    <section id="focusWorkbench" class="focus-workbench" aria-label="极简多 Agent 协同工作台">
+      <div class="wb-topbar">
+        <div class="wb-ws-block">
+          <label for="wbWorkspace">📁 目标项目</label>
+          <div class="wb-inline-row">
+            <input type="text" id="wbWorkspace" placeholder="输入或选择项目根目录路径">
+            <button type="button" id="wbBtnBrowse" class="btn btn-sm btn-secondary">浏览...</button>
+            <span id="wbGitBadge" class="wb-meta-badge">检测工作区...</span>
+          </div>
+          <div id="wbRecentProjects" class="wb-recent-row"></div>
+        </div>
+        <div class="wb-profile-block">
+          <label for="wbProfileSelect">🎛️ 团队预设（一次配置，三处复用）</label>
+          <div class="wb-inline-row">
+            <select id="wbProfileSelect"></select>
+            <button type="button" id="wbBtnEditProfile" class="btn btn-sm btn-secondary">⚙️ 编辑</button>
+            <button type="button" id="wbBtnStop" class="btn btn-sm btn-danger" disabled>⏹ 停止</button>
+          </div>
+          <div id="wbProfileSummary" class="wb-tag-row"></div>
+        </div>
+      </div>
+
+      <div class="wb-cards-grid">
+        <button type="button" class="wb-mode-card" data-card="discuss">
+          <div class="wb-card-title">💬 1. 多模型方案讨论</div>
+          <div class="wb-card-desc">多模型各自提案并交叉质询，自动收敛成 1 份推荐方案；仅此阶段你参与拍板，随后一键开干。</div>
+        </button>
+        <button type="button" class="wb-mode-card active" data-card="review">
+          <div class="wb-card-title">👥 2. 并发多模型审核</div>
+          <div class="wb-card-desc">随时给日常写完的代码并发体检，默认扫当前 Git 改动，高危缺陷一键扔进无人修复闭环。</div>
+        </button>
+        <button type="button" class="wb-mode-card" data-card="loop">
+          <div class="wb-card-title">🚀 3. 无人值守闭环</div>
+          <div class="wb-card-desc">实现 → 测试门禁 → 独立审核 → 自动修复 → 复审全自动跑完，不因低危吹毛求疵卡顿。</div>
+        </button>
+      </div>
+
+      <div class="wb-composer">
+        <div id="wbComposerDiscuss" hidden>
+          <label for="wbDiscussIdea">描述你的需求或架构难题（无需写得很细，多模型会先读源码再讨论收敛）</label>
+          <textarea id="wbDiscussIdea" rows="3" placeholder="例如：想给现有服务加一层缓存或重构认证流程，希望评估最小改动方案和并发风险..."></textarea>
+          <div class="wb-composer-foot">
+            <span class="wb-meta">讨论自动执行：源码调查 → 独立提案 → 交叉质询 → 收敛成 1 份推荐方案</span>
+            <button type="button" id="wbBtnStartDiscuss" class="btn btn-primary">💬 发起多模型讨论</button>
+          </div>
+        </div>
+
+        <div id="wbComposerReview">
+          <div class="wb-scope-row">
+            <button type="button" class="wb-scope-pill active" data-scope="git-diff">🎯 仅审当前 Git 改动（推荐）</button>
+            <button type="button" class="wb-scope-pill" data-scope="full">📦 审整个工程</button>
+            <button type="button" class="wb-scope-pill" data-scope="custom">✏️ 自定义范围</button>
+          </div>
+          <div id="wbCustomScopeBox" hidden style="margin-bottom:8px;">
+            <input type="text" id="wbReviewCustomScope" placeholder="例如：src/auth/ 和 tests/auth.test.js">
+          </div>
+          <input type="text" id="wbReviewFocus" placeholder="可选：补充重点关注项（例如：重点查空指针、并发竞态与向后兼容性）">
+          <div class="wb-composer-foot">
+            <span class="wb-meta">多位异构模型并行只读审核，自动去重分层，完成后可一键自动修复高危问题</span>
+            <button type="button" id="wbBtnStartReview" class="btn btn-primary">👥 并发启动多模型审核</button>
+          </div>
+        </div>
+
+        <div id="wbComposerLoop" hidden>
+          <label for="wbLoopPrompt">明确开发 / 重构 / 修复任务描述（启动后全程无人值守）</label>
+          <textarea id="wbLoopPrompt" rows="3" placeholder="输入明确需求或粘贴已定好的技术方案，系统将自动完成：实现 → 测试 → 审核 → 修复 → 复审..."></textarea>
+          <div class="wb-composer-foot">
+            <div class="wb-inline-opts">
+              <label>阻断门槛：
+                <select id="wbBlockingSeverities">
+                  <option value="CRITICAL,HIGH" selected>仅阻断 CRITICAL / HIGH（推荐）</option>
+                  <option value="CRITICAL,HIGH,MEDIUM">阻断 CRITICAL / HIGH / MEDIUM</option>
+                  <option value="ALL">全部阻断（含 LOW）</option>
+                </select>
+              </label>
+              <label class="wb-inline-cmd">测试命令：
+                <input type="text" id="wbVerifyCommand" placeholder="自动探测或手动填写，如 npm test" style="width: 240px; padding: 6px 10px;">
+              </label>
+              <label class="wb-check"><input type="checkbox" id="wbAllowNoTest"> 无测试命令时跳过测试门禁</label>
+              <span id="wbVerifyBadge" class="wb-meta"></span>
+            </div>
+            <button type="button" id="wbBtnStartLoop" class="btn btn-primary">🚀 启动无人值守闭环</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="wbStage" class="wb-stage"></div>
+
+      <div class="wb-drawers">
+        <details id="wbDrawerDiff" class="wb-drawer">
+          <summary>🔍 查看当前工作区 Git Diff</summary>
+          <pre id="wbDiffPreview" class="wb-pre">展开后加载 Diff...</pre>
+        </details>
+        <details id="wbDrawerLogs" class="wb-drawer">
+          <summary>💻 查看实时运行日志</summary>
+          <pre id="wbLogsPreview" class="wb-pre">展开后加载日志...</pre>
+        </details>
+      </div>
+    </section>
 
     <!-- MAIN WORKSPACE -->
     <main class="main-content">
@@ -158,6 +275,7 @@
               <label for="devProvider">Dev 引擎</label>
               <select id="devProvider" onchange="onDevEngineChange()">
                 <option value="antigravity">Google Antigravity (限 Gemini 系列)</option>
+                <option value="agy1">Google Antigravity 实例 1 (agy1)</option>
                 <option value="copilot">GitHub Copilot (GPT / Claude / Gemini)</option>
                 <option value="claude" selected>Claude Code (限 Claude 系列)</option>
                 <option value="cursor">Cursor (多模型)</option>
@@ -176,7 +294,7 @@
           <div class="form-row">
             <div class="form-group flex-1">
               <label for="devReasoningEffort">思考强度 (Reasoning Effort)</label>
-              <select id="devReasoningEffort"></select>
+              <select id="devReasoningEffort" onchange="onDevEffortChange()"></select>
             </div>
             <div class="form-group flex-1">
               <label for="devModel">具体模型</label>
@@ -216,6 +334,7 @@
                 <option value="copilot" selected>GitHub Copilot (GPT / Claude / Gemini)</option>
                 <option value="claude">Claude Code (限 Claude 系列)</option>
                 <option value="antigravity">Google Antigravity (限 Gemini 系列)</option>
+                <option value="agy1">Google Antigravity 实例 1 (agy1)</option>
                 <option value="cursor">Cursor (多模型)</option>
                 <option value="codex">OpenAI Codex (限 GPT 系列)</option>
                 <option value="pi">Inflection Pi</option>
@@ -231,7 +350,7 @@
           <div class="form-row">
             <div class="form-group flex-1">
               <label for="reviewReasoningEffort">审查思考强度</label>
-              <select id="reviewReasoningEffort"></select>
+              <select id="reviewReasoningEffort" onchange="onReviewEffortChange()"></select>
             </div>
             <div class="form-group flex-1">
               <label for="reviewModel">具体模型</label>
@@ -647,13 +766,17 @@
 
     <!-- MODEL MANAGER MODAL -->
     <div id="modelModal" class="modal-backdrop" style="display: none;">
-      <div class="modal-card">
+      <div class="modal-card" style="width: 820px; max-width: 94vw;">
         <div class="modal-header">
-          <h3>⚙️ 模型字典与思考强度维护</h3>
+          <h3>⚙️ 模型字典与本机 CLI 模型同步</h3>
           <button class="modal-close" onclick="closeModelManager()">✕</button>
         </div>
         <div class="modal-body">
-          <p class="modal-tip">您可以直接在此维护支持的模型系列（Claude/GPT/Gemini/DeepSeek/GLM/Grok 等）、引擎系列绑定规则及关联的思考强度档位：</p>
+          <p class="modal-tip">模型字典为团队预设、方案讨论、并发审核与专家驾驶舱提供可选模型和思考强度校验。新模型发布时，推荐直接点击下方按钮从本机已安装的 CLI（如 AGY / Codex / Copilot / Pi）自动拉取，无需手改 JSON。</p>
+          <div class="pf-sync-bar">
+            <span id="modelSyncSummary" class="wb-meta">点击右侧按钮自动扫描本机 CLI 最新模型列表</span>
+            <button type="button" id="btnSyncModelsInDict" class="btn btn-sm btn-primary" onclick="syncModelsFromCli(this)">🔄 从本机 CLI 同步最新模型</button>
+          </div>
           <textarea id="modelsJsonEditor" rows="16" class="json-editor"></textarea>
         </div>
         <div class="modal-footer">
@@ -851,6 +974,46 @@
         </div>
       </div>
     </div>
+    <!-- TEAM PROFILE MANAGER MODAL -->
+    <div id="profileModal" class="modal-backdrop" style="display: none;">
+      <div class="modal-card pf-modal-card">
+        <div class="modal-header">
+          <h3>🎛️ 团队预设中心（统一管理讨论 / 开发 / 并发审核配置）</h3>
+          <button class="modal-close" onclick="window.workbenchApp.closeProfileManager()">✕</button>
+        </div>
+        <div class="modal-body pf-modal-body">
+          <div class="pf-toolbar">
+            <div class="pf-tabs" role="tablist">
+              <button type="button" id="btnProfileTabVisual" class="pf-tab active">🧩 可视化编辑</button>
+              <button type="button" id="btnProfileTabJson" class="pf-tab">{ } 高级 JSON</button>
+            </div>
+            <div class="pf-toolbar-actions">
+              <span id="profileModelSyncInfo" class="wb-meta"></span>
+              <button type="button" id="btnSyncCliModels" class="btn btn-sm btn-secondary">🔄 同步本机 CLI 最新模型</button>
+            </div>
+          </div>
+          <div class="pf-layout">
+            <div class="pf-sidebar">
+              <div id="profileListBox" class="wb-profile-list"></div>
+              <button type="button" id="btnNewProfile" class="btn btn-sm btn-secondary" style="width:100%; margin-top:10px;">➕ 基于当前新建预设</button>
+            </div>
+            <div class="pf-editor-pane">
+              <div id="profileVisualEditor" class="pf-visual-editor"></div>
+              <div id="profileJsonWrap" hidden>
+                <p class="wb-meta" style="margin-bottom:8px;">高级 JSON 视图与可视化表单实时同步，适合批量复制或粘贴完整配置。</p>
+                <textarea id="profileEditorJson" rows="20" class="json-editor"></textarea>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btnDeleteProfile" class="btn btn-sm btn-danger">🗑️ 删除自定义预设</button>
+          <button type="button" id="btnSetDefaultProfile" class="btn btn-sm btn-secondary">★ 设为默认</button>
+          <button type="button" class="btn btn-sm btn-secondary" onclick="window.workbenchApp.closeProfileManager()">关闭</button>
+          <button type="button" id="btnSaveProfile" class="btn btn-sm btn-primary">💾 保存预设</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script src="review-evidence.js"></script>
@@ -864,5 +1027,6 @@
   <script src="issues.js"></script>
   <script src="planning.js"></script>
   <script src="maintenance.js"></script>
+  <script src="workbench.js"></script>
 </body>
 </html>

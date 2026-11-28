@@ -354,7 +354,8 @@
     const f=record?.findings.find(f=>f.id===id);if(!f)return;
     triageDrafts.set(id,{evidenceKey:f.evidenceKey,verificationKey:f.verificationKey||'',version:draftTriage(f)?.version??f.triageVersion??0,status:$('triageStatus-'+id).value,note:$('triageNote-'+id).value});
   }
-  window.auditApp={start,refresh,openRun,openAudit:async id=>{selectedId=id;renderedVersion='';await refresh();switchTab('audit');},setBusy:value=>{busy=value;updateButtons();}};
+  async function reloadCapabilities(){try{capabilities=await request('/api/audit-capabilities');renderEditors();renderVerifier();}catch{}}
+  window.auditApp={start,refresh,reloadCapabilities,openRun,openAudit:async id=>{selectedId=id;if(record?.id!==id)renderedVersion='';await refresh();switchTab('audit');},setBusy:value=>{busy=value;updateButtons();}};
   document.addEventListener('DOMContentLoaded',async()=>{
     $('btnStartAudit').onclick=start;$('btnRefreshAudits').onclick=()=>Promise.all([refresh(),refreshTemplates()]).catch(error=>showToast(error.message,'error'));$('btnRetryAudit').onclick=retry;$('btnRepairAudit').onclick=repair;
     $('btnSupplementAudit').onclick=supplement;

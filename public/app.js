@@ -521,10 +521,81 @@ async function loadModelsConfig() {
   }
 }
 
+function groupAgyEngineModels(rawModels) {
+  const order = ['high', 'xhigh', 'medium', 'low', 'max'];
+  const labels = {
+    high: 'High (深度推理 · 推荐)',
+    xhigh: 'XHigh (极致深度推理)',
+    medium: 'Medium (均衡推理)',
+    low: 'Low (快速轻量响应)',
+    max: 'Max (最高算力)'
+  };
+  const groups = [];
+  const byBase = new Map();
+  for (const m of (rawModels || [])) {
+    const id = String(m.id || '').trim();
+    if (!id) continue;
+    const match = id.match(/^(.+)-(low|medium|high|xhigh|max)$/i);
+    if (match) {
+      const baseId = match[1];
+      const eff = match[2].toLowerCase();
+      const cleanName = String(m.name || baseId).replace(/\s*\((low|medium|high|xhigh|max)\)\s*$/i, '').trim() || baseId;
+      let g = byBase.get(baseId);
+      if (!g) {
+        g = { id: baseId, name: cleanName, variants: {}, efforts: [], defaultEffort: '' };
+        byBase.set(baseId, g);
+        groups.push(g);
+      }
+      g.variants[eff] = id;
+      if (!g.efforts.some(e => e.value === eff)) {
+        g.efforts.push({ value: eff, label: labels[eff] || eff });
+      }
+    } else {
+      groups.push({
+        id,
+        name: m.name || id,
+        variants: null,
+        defaultEffort: m.defaultEffort || 'high',
+        efforts: (m.efforts || []).map(e => {
+          const v = String(e.value || e.id || '').trim();
+          return { value: v, label: labels[v] || e.label || v };
+        }).filter(e => e.value)
+      });
+    }
+  }
+  for (const g of groups) {
+    if (g.variants) {
+      g.efforts.sort((a, b) => (order.indexOf(a.value) === -1 ? 99 : order.indexOf(a.value)) - (order.indexOf(b.value) === -1 ? 99 : order.indexOf(b.value)));
+      g.defaultEffort = g.variants.high ? 'high' : (g.variants.medium ? 'medium' : (g.efforts[0]?.value || ''));
+    }
+  }
+  return groups;
+}
+
+function isAgyEngine(engine) {
+  return engine === 'antigravity' || engine === 'agy' || engine === 'agy1';
+}
+
 function getSeriesForEngine(engine) {
+  const result = [];
+  const rawSpecific = modelsConfig.engineModels?.[engine];
+  const engineSpecific = (Array.isArray(rawSpecific) && rawSpecific.length > 0)
+    ? rawSpecific
+    : (isAgyEngine(engine) ? modelsConfig.engineModels?.antigravity : null);
+  if (Array.isArray(engineSpecific) && engineSpecific.length > 0) {
+    const list = isAgyEngine(engine) ? groupAgyEngineModels(engineSpecific) : engineSpecific;
+    result.push({
+      id: '__engine__',
+      name: `⚡ ${engine} 专属 / 本机同步模型 (${list.length})`,
+      models: list
+    });
+  }
   const rules = modelsConfig.engineSeriesRules || {};
-  const allowed = rules[engine] || ['claude', 'gpt', 'gemini', 'deepseek', 'grok', 'glm', 'qwen', 'custom'];
-  return (modelsConfig.series || []).filter(s => allowed.includes(s.id));
+  const allowed = rules[engine] || (isAgyEngine(engine) ? ['gemini', 'custom'] : ['claude', 'gpt', 'gemini', 'deepseek', 'grok', 'glm', 'qwen', 'custom']);
+  for (const s of (modelsConfig.series || [])) {
+    if (allowed.includes(s.id)) result.push(s);
+  }
+  return result;
 }
 
 function onDevEngineChange() {
@@ -549,18 +620,19 @@ function onDevEngineChange() {
 }
 
 function onDevSeriesChange() {
+  const engine = document.getElementById('devProvider')?.value;
   const seriesEl = document.getElementById('devSeries');
   const devModel = document.getElementById('devModel');
   if (!seriesEl || !devModel) return;
   const seriesId = seriesEl.value;
-  const series = (modelsConfig.series || []).find(s => s.id === seriesId);
+  const series = getSeriesForEngine(engine).find(s => s.id === seriesId);
   devModel.innerHTML = '';
 
   if (series && series.models) {
     series.models.forEach(m => {
       const opt = document.createElement('option');
       opt.value = m.id;
-      opt.textContent = m.name;
+      opt.textContent = m.name || m.id;
       devModel.appendChild(opt);
     });
   }
@@ -602,9 +674,17 @@ function getEffortsForEngineAndModel(engine, model) {
     ];
   }
 
-  if (engine === 'antigravity' || engine === 'agy') {
+  if (isAgyEngine(engine)) {
+    if (model?.efforts?.length) {
+      return model.efforts.map((eff, idx) => ({
+        value: eff.value || eff.id,
+        label: eff.label || eff.value || eff.id,
+        default: model.defaultEffort ? (eff.value === model.defaultEffort || eff.id === model.defaultEffort) : idx === 0
+      }));
+    }
     return [
       { value: 'high', label: 'High (深度推理 / 复杂架构规划 - 推荐)', default: true },
+      { value: 'xhigh', label: 'XHigh (极致深度推理)', default: false },
       { value: 'medium', label: 'Medium (均衡推理 / 日常编码)', default: false },
       { value: 'low', label: 'Low (快速轻量响应)', default: false },
       { value: 'none', label: 'Default / None (默认模式)', default: false }
@@ -627,32 +707,53 @@ function getEffortsForEngineAndModel(engine, model) {
   ];
 }
 
+function resolveEffectiveModelId(model, effort) {
+  if (!model) return '';
+  if (model.variants) {
+    return model.variants[effort] || model.variants[model.defaultEffort] || Object.values(model.variants)[0] || model.id;
+  }
+  return model.id;
+}
+
 function onDevModelChange() {
   const engine = document.getElementById('devProvider')?.value;
   const seriesId = document.getElementById('devSeries')?.value;
   const modelId = document.getElementById('devModel')?.value;
-  const series = (modelsConfig.series || []).find(s => s.id === seriesId);
+  const series = getSeriesForEngine(engine).find(s => s.id === seriesId);
   const model = series?.models?.find(m => m.id === modelId);
+
+  const effortSelect = document.getElementById('devReasoningEffort');
+  if (effortSelect) {
+    effortSelect.innerHTML = '';
+    const options = getEffortsForEngineAndModel(engine, model);
+    options.forEach(eff => {
+      const opt = document.createElement('option');
+      opt.value = eff.value;
+      opt.textContent = eff.label;
+      if (eff.default) {
+        opt.selected = true;
+      }
+      effortSelect.appendChild(opt);
+    });
+  }
 
   const customInput = document.getElementById('devModelCustom');
   if (customInput && model) {
-    customInput.value = model.id;
+    customInput.value = resolveEffectiveModelId(model, effortSelect?.value);
   }
+}
 
-  const effortSelect = document.getElementById('devReasoningEffort');
-  if (!effortSelect) return;
-  effortSelect.innerHTML = '';
-
-  const options = getEffortsForEngineAndModel(engine, model);
-  options.forEach(eff => {
-    const opt = document.createElement('option');
-    opt.value = eff.value;
-    opt.textContent = eff.label;
-    if (eff.default) {
-      opt.selected = true;
-    }
-    effortSelect.appendChild(opt);
-  });
+function onDevEffortChange() {
+  const engine = document.getElementById('devProvider')?.value;
+  const seriesId = document.getElementById('devSeries')?.value;
+  const modelId = document.getElementById('devModel')?.value;
+  const series = getSeriesForEngine(engine).find(s => s.id === seriesId);
+  const model = series?.models?.find(m => m.id === modelId);
+  const effort = document.getElementById('devReasoningEffort')?.value;
+  const customInput = document.getElementById('devModelCustom');
+  if (customInput && model?.variants) {
+    customInput.value = resolveEffectiveModelId(model, effort);
+  }
 }
 
 function onReviewEngineChange() {
@@ -676,18 +777,19 @@ function onReviewEngineChange() {
 }
 
 function onReviewSeriesChange() {
+  const engine = document.getElementById('reviewProvider')?.value;
   const seriesEl = document.getElementById('reviewSeries');
   const reviewModel = document.getElementById('reviewModel');
   if (!seriesEl || !reviewModel) return;
   const seriesId = seriesEl.value;
-  const series = (modelsConfig.series || []).find(s => s.id === seriesId);
+  const series = getSeriesForEngine(engine).find(s => s.id === seriesId);
   reviewModel.innerHTML = '';
 
   if (series && series.models) {
     series.models.forEach(m => {
       const opt = document.createElement('option');
       opt.value = m.id;
-      opt.textContent = m.name;
+      opt.textContent = m.name || m.id;
       reviewModel.appendChild(opt);
     });
   }
@@ -698,34 +800,65 @@ function onReviewModelChange() {
   const engine = document.getElementById('reviewProvider')?.value;
   const seriesId = document.getElementById('reviewSeries')?.value;
   const modelId = document.getElementById('reviewModel')?.value;
-  const series = (modelsConfig.series || []).find(s => s.id === seriesId);
+  const series = getSeriesForEngine(engine).find(s => s.id === seriesId);
   const model = series?.models?.find(m => m.id === modelId);
+
+  const effortSelect = document.getElementById('reviewReasoningEffort');
+  if (effortSelect) {
+    effortSelect.innerHTML = '';
+    const options = getEffortsForEngineAndModel(engine, model);
+    options.forEach(eff => {
+      const opt = document.createElement('option');
+      opt.value = eff.value;
+      opt.textContent = eff.label;
+      if (eff.default) {
+        opt.selected = true;
+      }
+      effortSelect.appendChild(opt);
+    });
+  }
 
   const customInput = document.getElementById('reviewModelCustom');
   if (customInput && model) {
-    customInput.value = model.id;
+    customInput.value = resolveEffectiveModelId(model, effortSelect?.value);
   }
-
-  const effortSelect = document.getElementById('reviewReasoningEffort');
-  if (!effortSelect) return;
-  effortSelect.innerHTML = '';
-
-  const options = getEffortsForEngineAndModel(engine, model);
-  options.forEach(eff => {
-    const opt = document.createElement('option');
-    opt.value = eff.value;
-    opt.textContent = eff.label;
-    if (eff.default) {
-      opt.selected = true;
-    }
-    effortSelect.appendChild(opt);
-  });
 }
 
-// --- MODEL MANAGER MODAL ---
+function onReviewEffortChange() {
+  const engine = document.getElementById('reviewProvider')?.value;
+  const seriesId = document.getElementById('reviewSeries')?.value;
+  const modelId = document.getElementById('reviewModel')?.value;
+  const series = getSeriesForEngine(engine).find(s => s.id === seriesId);
+  const model = series?.models?.find(m => m.id === modelId);
+  const effort = document.getElementById('reviewReasoningEffort')?.value;
+  const customInput = document.getElementById('reviewModelCustom');
+  if (customInput && model?.variants) {
+    customInput.value = resolveEffectiveModelId(model, effort);
+  }
+}
+
+// --- MODEL MANAGER MODAL & CLI AUTO-SYNC ---
+function renderModelSyncSummary() {
+  const el = document.getElementById('modelSyncSummary');
+  if (!el) return;
+  const meta = modelsConfig?.syncMeta || {};
+  const entries = Object.entries(meta);
+  if (!entries.length) {
+    const agyCount = modelsConfig?.engineModels?.antigravity?.length || 0;
+    el.textContent = agyCount
+      ? `当前已内置 AGY 模型 ${agyCount} 个；点击右侧按钮可拉取本机 CLI 最新列表`
+      : '点击右侧按钮自动扫描本机 CLI 最新模型列表';
+    return;
+  }
+  const parts = entries.map(([k, v]) => `${k}: ${v.totalCount || v.discoveredCount || 0} 个`);
+  const lastTime = modelsConfig.syncedAt ? new Date(modelsConfig.syncedAt).toLocaleString() : '';
+  el.textContent = `已同步：${parts.join(' · ')}${lastTime ? `（${lastTime}）` : ''}`;
+}
+
 function openModelManager() {
   const editor = document.getElementById('modelsJsonEditor');
   if (editor) editor.value = JSON.stringify(modelsConfig, null, 2);
+  renderModelSyncSummary();
   const modal = document.getElementById('modelModal');
   if (modal) modal.style.display = 'flex';
 }
@@ -733,6 +866,52 @@ function openModelManager() {
 function closeModelManager() {
   const modal = document.getElementById('modelModal');
   if (modal) modal.style.display = 'none';
+}
+
+async function syncModelsFromCli(triggerBtn = null) {
+  const origText = triggerBtn ? triggerBtn.textContent : '';
+  if (triggerBtn) {
+    triggerBtn.disabled = true;
+    triggerBtn.textContent = '⏳ 正在扫描本机 CLI...';
+  }
+  try {
+    const res = await fetch('/api/models/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (data.models) {
+      modelsConfig = data.models;
+      onDevEngineChange();
+      onReviewEngineChange();
+      const editor = document.getElementById('modelsJsonEditor');
+      if (editor) editor.value = JSON.stringify(modelsConfig, null, 2);
+      renderModelSyncSummary();
+      window.workbenchApp?.onModelsUpdated?.(modelsConfig);
+      window.planningApp?.reloadCapabilities?.();
+      window.auditApp?.reloadCapabilities?.();
+    }
+    const okList = (data.results || []).filter(r => r.ok);
+    const failList = (data.results || []).filter(r => !r.ok);
+    if (okList.length) {
+      const msg = okList.map(r => `${r.provider}: ${r.discoveredCount}个${r.addedIds?.length ? `(+${r.addedIds.length}新)` : ''}`).join('，');
+      showToast(`模型同步完成！${msg}`, 'success', 5500);
+    } else {
+      const reasons = failList.map(r => `${r.provider}(${r.error})`).join('；');
+      showToast(`未检测到可同步的本机 CLI 模型：${reasons || '请检查 CLI 登录状态'}`, 'warning', 5500);
+    }
+    return data;
+  } catch (e) {
+    showToast('同步本机模型失败: ' + e.message, 'error');
+    return null;
+  } finally {
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.textContent = origText;
+    }
+  }
 }
 
 async function saveModelsManager() {
@@ -748,6 +927,10 @@ async function saveModelsManager() {
       modelsConfig = parsed;
       onDevEngineChange();
       onReviewEngineChange();
+      renderModelSyncSummary();
+      window.workbenchApp?.onModelsUpdated?.(modelsConfig);
+      window.planningApp?.reloadCapabilities?.();
+      window.auditApp?.reloadCapabilities?.();
       closeModelManager();
       showToast('模型与规则配置已成功保存并实时生效！', 'success');
     } else {
@@ -1052,13 +1235,18 @@ function initSSE() {
       if (data.mailbox && !selectedRunId) {
         renderTimeline(data.mailbox);
       }
+      window.workbenchApp?.onRealtimeEvent?.('state_change', data);
     } catch {}
   });
 
   // Fetch the durable projection; do not render native/event bodies. The
   // refresh request sequence already rejects stale workspace/attempt responses.
-  eventSource.addEventListener('run_update', () => refreshRuns());
-  eventSource.addEventListener('run_idle', () => fetchStatus());
+  eventSource.addEventListener('run_update', () => { refreshRuns(); window.workbenchApp?.onRealtimeEvent?.('run_update'); });
+  eventSource.addEventListener('run_idle', () => { fetchStatus(); window.workbenchApp?.onRealtimeEvent?.('run_idle'); });
+  eventSource.addEventListener('audit_update', () => window.workbenchApp?.onRealtimeEvent?.('audit_update'));
+  eventSource.addEventListener('audit_idle', () => window.workbenchApp?.onRealtimeEvent?.('audit_idle'));
+  eventSource.addEventListener('planning_update', () => window.workbenchApp?.onRealtimeEvent?.('planning_update'));
+  eventSource.addEventListener('planning_idle', () => window.workbenchApp?.onRealtimeEvent?.('planning_idle'));
 
   eventSource.addEventListener('mailbox_update', (e) => {
     try {
@@ -1840,6 +2028,11 @@ if (typeof window !== 'undefined') {
   window.openModelManager = openModelManager;
   window.closeModelManager = closeModelManager;
   window.saveModelsManager = saveModelsManager;
+  window.onDevEffortChange = onDevEffortChange;
+  window.onReviewEffortChange = onReviewEffortChange;
+  window.syncModelsFromCli = syncModelsFromCli;
+  window.reloadModelsConfig = loadModelsConfig;
+  window.getStudioModelsConfig = () => modelsConfig;
   window.clearLogs = clearLogs;
   window.fetchSessions = fetchSessions;
   window.resetWorkspaceSessions = resetWorkspaceSessions;

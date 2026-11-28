@@ -18,7 +18,7 @@ try {
         $script:StudioAgyPublicProof = @{path=$request.publicProofPath;value=(Get-Content -Raw -LiteralPath $request.publicProofPath | ConvertFrom-Json -AsHashtable)}
         if ($script:StudioAgyPublicProof.value.attemptId -cne $request.diagnosticAttemptId -or $script:StudioAgyPublicProof.value.sessionId -cne [string]$request.sessionId) { throw 'PUBLIC_PROOF_BINDING_MISMATCH' }
     }
-    if ($request['provider'] -eq 'antigravity' -and $request['diagnosticAttemptId']) {
+    if ($request['provider'] -in @('antigravity', 'agy1') -and $request['diagnosticAttemptId']) {
         if ($request.diagnosticAttemptId -notmatch '^[a-f0-9-]{36}$') { throw 'INVALID_DIAGNOSTIC_ATTEMPT' }
         $script:StudioCliDiagnostic = @{attemptId=$request.diagnosticAttemptId;sequence=0;lastProgressUnixMs=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds();
             phase='UNKNOWN';terminalReceived=$false;processExited=$false;stdoutEof=$false;stderrEof=$false;cleanupComplete=$false;postTerminalExitMs=15000}
@@ -33,7 +33,7 @@ try {
         Role = $request['role']
     }
     if ($request['sessionDirectory']) { $arguments.SessionDirectory = $request['sessionDirectory'] }
-    if ($request['provider'] -eq 'antigravity' -and $request['role'] -eq 'review') {
+    if ($request['provider'] -in @('antigravity', 'agy1') -and $request['role'] -eq 'review') {
         $expectedSchema = Join-Path ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($RequestPath))) 'review-schema.json'
         if ($request['responseSchemaPath'] -isnot [string] -or [IO.Path]::GetFullPath($request['responseSchemaPath']) -cne $expectedSchema) { throw 'INVALID_AGY_REVIEW_SCHEMA: Expected invocation-owned schema path.' }
         $arguments.ResponseSchemaPath = $expectedSchema

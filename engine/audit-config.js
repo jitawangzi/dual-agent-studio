@@ -1,5 +1,6 @@
 'use strict';
 const {normalizeChecklist}=require('./audit-assignment');
+const {isAgyProvider}=require('./agy-providers');
 
 // Only adapters that restrict review tools are offered in the first release.
 const PROVIDERS = [
@@ -9,15 +10,24 @@ const PROVIDERS = [
     { id: 'pi', name: 'Pi Coding Agent', accepts: value => /^(off|minimal|low|medium|high|xhigh|max)$/.test(value) },
     { id: 'mock', name: 'Mock（仅验证流程）', accepts: () => true }
 ];
-const PLANNING_PROVIDERS = [...PROVIDERS, { id: 'antigravity', name: 'Antigravity（反重力）', accepts: value => /^(low|medium|high|xhigh|max)$/.test(value) }];
+const PLANNING_PROVIDERS = [
+    ...PROVIDERS,
+    { id: 'antigravity', name: 'Antigravity（默认 agy）', accepts: value => /^(low|medium|high|xhigh|max)$/.test(value) },
+    { id: 'agy1', name: 'Antigravity 实例 1（agy1）', accepts: value => /^(low|medium|high|xhigh|max)$/.test(value) }
+];
 function capabilities(catalog, providers) {
-    return providers.map(provider => ({
-        id: provider.id, name: provider.name,
-        models: (catalog.engineModels?.[provider.id] || (catalog.series || []).filter(s => (catalog.engineSeriesRules?.[provider.id] || []).includes(s.id))
-            .flatMap(s => s.models || [])).map(model => ({ id: model.id, name: model.name || model.id,
+    return providers.map(provider => {
+        const directModels = catalog.engineModels?.[provider.id];
+        const agyFallback = !directModels?.length && isAgyProvider(provider.id) ? catalog.engineModels?.antigravity : null;
+        const modelsSource = directModels?.length ? directModels : (agyFallback || (catalog.series || []).filter(s => (catalog.engineSeriesRules?.[provider.id] || []).includes(s.id))
+            .flatMap(s => s.models || []));
+        return {
+            id: provider.id, name: provider.name,
+            models: modelsSource.map(model => ({ id: model.id, name: model.name || model.id,
                 efforts: (model.efforts || []).filter(e => e.value && provider.accepts(String(e.value)))
                     .map(e => ({value: String(e.value), label: e.label || String(e.value)})) }))
-    }));
+        };
+    });
 }
 function auditCapabilities(catalog) {
     return { maxReviewers: 8, maxConcurrency: 4, providers: capabilities(catalog, PROVIDERS) };

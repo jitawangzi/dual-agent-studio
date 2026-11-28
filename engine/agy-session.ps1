@@ -17,7 +17,7 @@ function Initialize-AgyNativeSession {
         [object[]]$CliArguments, [string]$Prompt, [string]$WorkspaceRoot,
         [string]$Role, [string]$SessionId, [string]$SessionFile,
         [bool]$RequireSessionContinuation = $false, [string]$SchemaPolicy = '',
-        [Collections.IDictionary]$ExpectedSchema
+        [Collections.IDictionary]$ExpectedSchema, [string]$Provider = 'antigravity'
     )
     # Also works on HEAD's legacy --print '' arguments. Never change permissions,
     # model, effort, mode or deadline while ensuring the identity-bearing protocol.
@@ -36,7 +36,7 @@ function Initialize-AgyNativeSession {
     } elseif ($inputIndex + 1 -ge $transport.Count -or $outputIndex + 1 -ge $transport.Count -or
         $inputIndex -lt 0 -or $outputIndex -lt 0 -or $transport[$inputIndex + 1] -cne 'stream-json' -or
         $transport[$outputIndex + 1] -cne 'stream-json' -or $transport -notcontains '--print=') { throw 'INVALID_AGY_ARGUMENTS: Native identity requires stream-json transport.' }
-    $binding = @{ version = 1; provider = 'antigravity'; workspaceRoot = [IO.Path]::GetFullPath($WorkspaceRoot); role = $Role; sessionId = $SessionId }
+    $binding = @{ version = 1; provider = $(if ($Provider) { $Provider.ToLowerInvariant() } else { 'antigravity' }); workspaceRoot = [IO.Path]::GetFullPath($WorkspaceRoot); role = $Role; sessionId = $SessionId }
     if ($SchemaPolicy) { $binding.schemaPolicy = $SchemaPolicy }
     if ($SchemaPolicy -and (-not $ExpectedSchema -or $ExpectedSchema.Count -eq 0)) { throw 'INVALID_AGY_REVIEW_SCHEMA: Schema policy requires the expected contract.' }
     if ($ExpectedSchema -and -not $SchemaPolicy) { throw 'INVALID_AGY_REVIEW_SCHEMA: Expected schema requires a policy binding.' }

@@ -13,6 +13,10 @@ function resolvePlaywright() {
         return require(custom);
     }
     const candidates = [
+        ...(process.env.APPDATA ? [
+            path.join(process.env.APPDATA, 'npm', 'node_modules', 'playwright-core'),
+            path.join(process.env.APPDATA, 'npm', 'node_modules', 'playwright')
+        ] : []),
         'C:/Users/Administrator/AppData/Local/npm-cache/_npx/e41f203b7505f1fb/node_modules/playwright',
         path.join(os.homedir(), 'AppData', 'Local', 'npm-cache', '_npx', 'e41f203b7505f1fb', 'node_modules', 'playwright')
     ];
@@ -124,6 +128,44 @@ function ok(desc) {
 
         await page.goto(base, { waitUntil: 'domcontentloaded' });
         ok('Web Cockpit DOM loaded successfully');
+
+        // Verify Focus Mode workbench loads by default, test font size & visual team profile editor, then switch to Expert Mode
+        await page.locator('#focusWorkbench').waitFor({ state: 'visible' });
+        await page.locator('#wbProfileSelect option').first().waitFor({ state: 'attached' });
+        ok('Focus Mode workbench loaded with team profiles');
+
+        await page.locator('#fontSizeSelect').selectOption('large');
+        assert.equal(await page.evaluate(() => document.body.dataset.fontSize), 'large');
+        await page.locator('#fontSizeSelect').selectOption('normal');
+        ok('Font size selector switches and persists cleanly');
+
+        await page.locator('#btnOpenProfiles').click();
+        await page.locator('#profileVisualEditor').waitFor({ state: 'visible' });
+        await page.locator('#pfName').waitFor({ state: 'visible' });
+        // Verify AGY base model and reasoning effort are separated cleanly in visual editor
+        const revProv = page.locator('#profileVisualEditor select[data-role="reviewer"][data-field="provider"]');
+        await revProv.selectOption('antigravity');
+        const revModelSelect = page.locator('#profileVisualEditor select[data-role="reviewer"][data-field="modelPreset"]');
+        const revOptionLabels = await revModelSelect.locator('option').allInnerTexts();
+        assert(revOptionLabels.some(t => t.trim() === 'Gemini 4 Neon'), 'AGY model list should show clean base model name');
+        assert(!revOptionLabels.some(t => /\((High|Medium|Low|XHigh)\)/i.test(t)), 'AGY model list should not duplicate effort suffixes');
+        await revModelSelect.selectOption('gemini-4-neon');
+        const revEffortSelect = page.locator('#profileVisualEditor select[data-role="reviewer"][data-field="reasoningEffort"]');
+        await revEffortSelect.selectOption('xhigh');
+        const revEffectiveId = await page.locator('#profileVisualEditor input[data-role="reviewer"][data-field="model"]').inputValue();
+        assert.equal(revEffectiveId, 'gemini-4-neon-xhigh', 'Changing AGY effort should update effective CLI model ID automatically');
+
+        await page.locator('#btnProfileTabJson').click();
+        await page.locator('#profileEditorJson').waitFor({ state: 'visible' });
+        await page.locator('#btnProfileTabVisual').click();
+        await page.locator('#profileVisualEditor').waitFor({ state: 'visible' });
+        await page.locator('#profileModal .modal-close').click();
+        await page.locator('#profileModal').waitFor({ state: 'hidden' });
+        ok('Visual Team Profile editor (including AGY model/effort separation) and JSON tab work cleanly');
+
+        await page.locator('#btnViewExpert').click();
+        await page.locator('#workspaceRoot').waitFor({ state: 'visible' });
+        ok('Switched from Focus Mode to Expert Cockpit cleanly');
 
         // --- 1. Storage Maintenance & v0 Migration Modal ---
         const btnStorage = page.locator('#btnStorageMaintenance');

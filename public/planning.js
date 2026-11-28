@@ -159,7 +159,8 @@
     const result=await request('/api/planning',{workspaceRoot:target,idea:parent?.idea||$('vaguePrompt').value,feature:parent?.feature||$('featureName').value||'需求优化方案',scope:$('auditScope').value,members:team,timeoutSeconds:Number($('timeoutSeconds').value),...(parent?{parentId:parent.id,feedback:$('planningFeedback').value}:{}), ...(budget ? { budget } : {})});
     if(target!==ws())return;workspace=target;selection=result.discussionId;stamp='';$('planningFeedback').value='';updateRunningState(true,true);switchTab('discussion');await refresh();
   });}
-  window.planningApp={start,refresh,setBusy:value=>{busy=value;buttons();}};
+  async function reloadCapabilities(){try{capabilities=await request('/api/planning-capabilities');renderTeam();}catch{}}
+  window.planningApp={start,refresh,reloadCapabilities,setBusy:value=>{busy=value;buttons();}};
   document.addEventListener('DOMContentLoaded',async()=>{
     $('planningRetry').onclick=()=>act(async()=>{await request(`/api/planning/${record.id}/retry`,{workspaceRoot:ws(),version:record.version});updateRunningState(true,true);stamp='';await refresh();});
     $('planningSaveDraft').onclick=()=>act(()=>flushDraft(record));

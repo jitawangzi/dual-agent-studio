@@ -4,16 +4,18 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
-const { RunStore, workspaceKey } = require('./engine/run-store');
+const { RunStore, workspaceKey, atomicJson } = require('./engine/run-store');
+const { syncModelsFromLocalClis } = require('./engine/model-sync');
 const { adjustBudget, remainingBudget } = require('./engine/execution-budget');
 const { estimateExecution } = require('./engine/execution-estimate');
 const { Workflow, sourceSnapshot } = require('./engine/workflow');
 const {closureView}=require('./engine/audit-closure');
 const { invokeAgent } = require('./engine/process-runner');
-const { AuditWorkflow } = require('./engine/audit-workflow');
+const { AuditWorkflow, detectGitChangedFiles } = require('./engine/audit-workflow');
 const { auditCapabilities, planningCapabilities } = require('./engine/audit-config');
 const { AgentHealth } = require('./engine/agent-health');
 const { AuditTemplates } = require('./engine/audit-templates');
+const { TeamProfiles } = require('./engine/team-profiles');
 const { presentAudit } = require('./engine/audit-triage');
 const { issueLedger } = require('./engine/issue-ledger');
 const { PlanningWorkflow } = require('./engine/planning-workflow');
@@ -27,6 +29,7 @@ const { getStorageOverview, buildDiagnosticPackage } = require('./engine/diagnos
 const runStore = new RunStore(process.env.STUDIO_DATA_DIR || path.join(__dirname, '.studio'));
 const agentHealth = new AgentHealth({store: runStore, catalog:getModelsConfig});
 const auditTemplates = new AuditTemplates(runStore.root,getModelsConfig);
+const teamProfiles = new TeamProfiles(runStore.root);
 const workflow = new Workflow(runStore, { emit: (type, data) => {
     if (type === 'log') appendLog(data.message, data.type);
     else broadcast(type, data);
@@ -42,7 +45,7 @@ const planningWorkflow=new PlanningWorkflow(runStore,{catalog:getModelsConfig,em
 const PORT = process.env.PORT || 3700;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const PROJECTS_FILE = process.env.STUDIO_DATA_DIR ? path.join(runStore.root, 'projects.json') : path.join(__dirname, 'projects.json');
-const MODELS_FILE = path.join(__dirname, 'models-config.json');
+const MODELS_FILE = process.env.STUDIO_MODELS_FILE || path.join(__dirname, 'models-config.json');
 
 // Process Error Protection
 process.on('uncaughtException', (err) => {
@@ -162,7 +165,7 @@ function getModelsConfig() {
 }
 
 function saveModelsConfig(data) {
-    fs.writeFileSync(MODELS_FILE, JSON.stringify(data, null, 2), 'utf-8');
+    atomicJson(MODELS_FILE, data);
 }
 
 function listDrivesAndDirs(dirPath) {
@@ -757,7 +760,49 @@ Conclude with your verdict:
         }
     }
 }
-function isWorkflowBusy() {
+function detectWorkspaceTestCommand(workspaceRoot) {
+    let recommendedCommand = 'exit 0';
+    let framework = 'Generic';
+    if (workspaceRoot && fs.existsSync(workspaceRoot)) {
+        if (fs.existsSync(path.join(workspaceRoot, 'scripts', 'run-all-tests.ps1'))) {
+            recommendedCommand = 'pwsh -NoProfile -File ./scripts/run-all-tests.ps1';
+            framework = 'PowerShell SOP Suite';
+        } else if (fs.existsSync(path.join(workspaceRoot, 'tests', 'orchestrator.tests.ps1'))) {
+            recommendedCommand = 'pwsh -NoProfile -File ./tests/orchestrator.tests.ps1';
+            framework = 'PowerShell Orchestrator Suite';
+        } else if (fs.existsSync(path.join(workspaceRoot, 'gradlew.bat')) || fs.existsSync(path.join(workspaceRoot, 'gradlew')) || fs.existsSync(path.join(workspaceRoot, 'build.gradle')) || fs.existsSync(path.join(workspaceRoot, 'build.gradle.kts'))) {
+            recommendedCommand = '.\\gradlew test';
+            framework = 'Gradle (Java / Kotlin / Spring)';
+        } else if (fs.existsSync(path.join(workspaceRoot, 'pom.xml'))) {
+            recommendedCommand = 'mvn test';
+            framework = 'Maven (Java / Spring)';
+        } else if (fs.existsSync(path.join(workspaceRoot, 'package.json'))) {
+            recommendedCommand = 'npm test';
+            framework = 'Node.js (npm)';
+        } else if (fs.existsSync(path.join(workspaceRoot, 'Cargo.toml'))) {
+            recommendedCommand = 'cargo test';
+            framework = 'Rust (Cargo)';
+        } else if (fs.existsSync(path.join(workspaceRoot, 'go.mod'))) {
+            recommendedCommand = 'go test ./...';
+            framework = 'Go (go test)';
+        } else if (fs.existsSync(path.join(workspaceRoot, 'pytest.ini')) || fs.existsSync(path.join(workspaceRoot, 'setup.py')) || fs.existsSync(path.join(workspaceRoot, 'pyproject.toml'))) {
+            recommendedCommand = 'pytest';
+            framework = 'Python (pytest)';
+        }
+    }
+    return { verifyCommand: recommendedCommand, recommendedCommand, framework };
+}
+function applyAutoVerifyCommand(cfg, workspaceRoot) {
+    if (typeof cfg.verifyCommand === 'string' && cfg.verifyCommand.trim()) return cfg;
+    const detected = detectWorkspaceTestCommand(workspaceRoot).verifyCommand;
+    if (detected !== 'exit 0') {
+        cfg.verifyCommand = detected;
+    } else if (cfg.allowNoTestGate === true) {
+        cfg.verifyCommand = 'NO_TEST_GATE';
+    }
+    return cfg;
+}
+function isWorkflowBusy() {
     return !!(
         activeProcess !== null ||
         workflow.active !== null ||
@@ -814,6 +859,29 @@ const server = http.createServer(async (req, res) => {
         }catch(error){sendJson(res,/BUSY/.test(error.message)?409:400,{error:error.message});}
         return;
     }
+    if (pathname === '/api/profiles' || pathname === '/api/profiles/delete' || pathname === '/api/profiles/default') {
+        try {
+            if (req.method === 'GET' && pathname === '/api/profiles') {
+                sendJson(res, 200, teamProfiles.list());
+            } else if (req.method === 'POST') {
+                const body = await readRequestJson(req);
+                if (pathname.endsWith('/delete')) sendJson(res, 200, teamProfiles.remove(body.id));
+                else if (pathname.endsWith('/default')) sendJson(res, 200, teamProfiles.setDefault(body.id));
+                else sendJson(res, 200, teamProfiles.save(body));
+            } else {
+                sendJson(res, 405, { error: 'METHOD_NOT_ALLOWED' });
+            }
+        } catch (error) {
+            sendJson(res, /NOT_FOUND/.test(error.message) ? 404 : 400, { error: error.message });
+        }
+        return;
+    }
+    if (pathname === '/api/workspace-changes' && req.method === 'GET') {
+        const ws = url.searchParams.get('workspace');
+        if (!ws || !fs.existsSync(ws)) { sendJson(res, 400, { error: 'WORKSPACE_NOT_FOUND' }); return; }
+        sendJson(res, 200, detectGitChangedFiles(ws));
+        return;
+    }
     if (pathname === '/api/audit-templates' || pathname === '/api/audit-templates/delete') {
         try {
             if(req.method==='GET' && pathname==='/api/audit-templates')sendJson(res,200,auditTemplates.list(url.searchParams.get('workspace')));
@@ -838,10 +906,44 @@ const server = http.createServer(async (req, res) => {
                 const body=await readRequestJson(req);
                 if(id&&action==='draft'&&parts.length===4){if(planningWorkflow.active){sendJson(res,409,{error:'WORKFLOW_BUSY'});return;}sendJson(res,200,planningWorkflow.draft(id,body));return;}
                 if(activeProcess||workflow.active||auditWorkflow.active||agentHealth.active||planningWorkflow.active||isDiscussing){sendJson(res,409,{error:'WORKFLOW_BUSY'});return;}
-                if(!id&&parts.length===2){const record=planningWorkflow.create(body);planningWorkflow.launch(record);sendJson(res,202,{discussionId:record.id});return;}
+                if(!id&&parts.length===2){
+                    const resolvedBody=body.profileId?teamProfiles.resolvePlanningConfig(body.profileId,body).config:body;
+                    const record=planningWorkflow.create(resolvedBody);planningWorkflow.launch(record);sendJson(res,202,{discussionId:record.id});return;
+                }
                 if(id&&action==='preview'&&parts.length===4){sendJson(res,200,planningWorkflow.preview(id,body));return;}
                 if(id&&action==='retry'&&parts.length===4){const record=planningWorkflow.retry(id,body);sendJson(res,202,{discussionId:record.id});return;}
                 if(id&&action==='approve'&&parts.length===4){sendJson(res,200,await planningWorkflow.approve(id,body));return;}
+                if(id&&action==='quick-approve'&&parts.length===4){
+                    const plan=await planningWorkflow.quickApprove(id,body);
+                    let runId=null, launchError=null;
+                    if(body.autoLaunch===true){
+                        try{
+                            const overrides={
+                                ...(body.runConfig||{}),
+                                ...(body.verifyCommand!==undefined?{verifyCommand:body.verifyCommand}:{}),
+                                ...(body.allowNoTestGate!==undefined?{allowNoTestGate:body.allowNoTestGate}:{}),
+                                ...(body.blockingSeverities!==undefined?{blockingSeverities:body.blockingSeverities}:{})
+                            };
+                            const baseRun=body.profileId?teamProfiles.resolveRunConfig(body.profileId,overrides).config:overrides;
+                            applyAutoVerifyCommand(baseRun,plan.workspaceRoot);
+                            const run=workflow.create({
+                                ...baseRun,
+                                workspaceRoot:plan.workspaceRoot,
+                                mode:'plan',
+                                planId:plan.id,
+                                approvalId:plan.approval.id,
+                                taskPrompt:plan.finalPlan,
+                                scope:plan.scope,
+                                feature:plan.feature
+                            });
+                            workflow.launch(run);
+                            runId=run.id;
+                        }catch(err){
+                            launchError=err.message;
+                        }
+                    }
+                    sendJson(res,runId?202:200,{plan,runId,...(launchError?{launchError}:{})});return;
+                }
             }
             sendJson(res,404,{error:'NOT_FOUND'});
         }catch(error){sendJson(res,/CONFLICT|BUSY|CHANGED|MISMATCH|STILL_RUNNING/.test(error.message)?409:400,{error:error.message});}return;
@@ -977,7 +1079,8 @@ const server = http.createServer(async (req, res) => {
                 }
                 if (activeProcess || workflow.active || auditWorkflow.active || agentHealth.active || planningWorkflow.active || isDiscussing) { sendJson(res, 409, { error: 'WORKFLOW_BUSY' }); return; }
                 if (!id && parts.length === 2) {
-                    const record = auditWorkflow.create(body); auditWorkflow.launch(record);
+                    const resolvedBody = body.profileId ? teamProfiles.resolveAuditConfig(body.profileId, body).config : body;
+                    const record = auditWorkflow.create(resolvedBody); auditWorkflow.launch(record);
                     sendJson(res, 202, { auditId: record.id }); return;
                 }
                 if (id && action === 'targeted-start' && parts.length === 4) {
@@ -996,6 +1099,13 @@ const server = http.createServer(async (req, res) => {
                 }
                 if (id && action === 'repair' && parts.length === 4) {
                     const run = await auditWorkflow.repair(workflow, id, body); sendJson(res, 202, { runId: run.id }); return;
+                }
+                if (id && action === 'quick-repair' && parts.length === 4) {
+                    const resolvedCfg = body.profileId ? teamProfiles.resolveRunConfig(body.profileId, body).config : { ...body };
+                    const auditRec = runStore.read('audits', id);
+                    applyAutoVerifyCommand(resolvedCfg, auditRec.workspaceRoot);
+                    const run = await auditWorkflow.quickRepair(workflow, id, resolvedCfg);
+                    sendJson(res, 202, { runId: run.id, findingCount: run.bugs.length }); return;
                 }
                 if (id && action === 'triage' && parts.length === 4) {
                     sendJson(res,200,auditWorkflow.triage(id,body)); return;
@@ -1049,7 +1159,11 @@ const server = http.createServer(async (req, res) => {
                     sendJson(res, 202, { success: true, runId: run.id, reviewEpochId: run.reviewEpoch.id }); return;
                 }
                 if (!id) {
-                    const run = workflow.create(body);
+                    const resolvedBody = body.profileId ? teamProfiles.resolveRunConfig(body.profileId, body).config : { ...body };
+                    if (body.profileId && resolvedBody.workspaceRoot && fs.existsSync(resolvedBody.workspaceRoot)) {
+                        applyAutoVerifyCommand(resolvedBody, resolvedBody.workspaceRoot);
+                    }
+                    const run = workflow.create(resolvedBody);
                     workflow.launch(run);
                     sendJson(res, 202, { success: true, runId: run.id }); return;
                 }
@@ -1479,7 +1593,32 @@ const server = http.createServer(async (req, res) => {
         return;
     }
 
-    // 3. REST API: /api/models (Get & Update Models Config)
+    // 3. REST API: /api/models & /api/models/sync (Get, Update & Auto-Sync Models Config)
+    if (pathname === '/api/models/sync' && req.method === 'POST') {
+        try {
+            const body = await readRequestJson(req);
+            const result = await syncModelsFromLocalClis(getModelsConfig(), {
+                providers: Array.isArray(body.providers) ? body.providers : undefined
+            });
+            if (result.anyUpdated && body.save !== false) {
+                saveModelsConfig(result.catalog);
+                const summary = result.results
+                    .filter(r => r.ok)
+                    .map(r => `${r.provider}(${r.discoveredCount}${r.addedIds.length ? ', +' + r.addedIds.length : ''})`)
+                    .join(', ');
+                appendLog(`🔄 已从本机 CLI 同步最新模型字典: ${summary}`, 'system');
+            }
+            sendJson(res, 200, {
+                success: result.anyUpdated,
+                anyUpdated: result.anyUpdated,
+                results: result.results,
+                models: result.catalog
+            });
+        } catch (e) {
+            sendJson(res, 400, { error: e.message });
+        }
+        return;
+    }
     if (pathname === '/api/models') {
         if (req.method === 'GET') {
             res.writeHead(200, { 'Content-Type': 'application/json' });
@@ -1605,42 +1744,12 @@ const server = http.createServer(async (req, res) => {
                     return;
                 }
 
-                let recommendedCommand = 'exit 0';
-                let framework = 'Generic';
-
-                if (fs.existsSync(path.join(workspaceRoot, 'scripts', 'run-all-tests.ps1'))) {
-                    recommendedCommand = 'pwsh -NoProfile -File ./scripts/run-all-tests.ps1';
-                    framework = 'PowerShell SOP Suite';
-                } else if (fs.existsSync(path.join(workspaceRoot, 'tests', 'orchestrator.tests.ps1'))) {
-                    recommendedCommand = 'pwsh -NoProfile -File ./tests/orchestrator.tests.ps1';
-                    framework = 'PowerShell Orchestrator Suite';
-                } else if (fs.existsSync(path.join(workspaceRoot, 'gradlew.bat')) || fs.existsSync(path.join(workspaceRoot, 'gradlew')) || fs.existsSync(path.join(workspaceRoot, 'build.gradle')) || fs.existsSync(path.join(workspaceRoot, 'build.gradle.kts'))) {
-                    recommendedCommand = '.\\gradlew test';
-                    framework = 'Gradle (Java / Kotlin / Spring)';
-                } else if (fs.existsSync(path.join(workspaceRoot, 'pom.xml'))) {
-                    recommendedCommand = 'mvn test';
-                    framework = 'Maven (Java / Spring)';
-                } else if (fs.existsSync(path.join(workspaceRoot, 'package.json'))) {
-                    recommendedCommand = 'npm test';
-                    framework = 'Node.js (npm)';
-                } else if (fs.existsSync(path.join(workspaceRoot, 'Cargo.toml'))) {
-                    recommendedCommand = 'cargo test';
-                    framework = 'Rust (Cargo)';
-                } else if (fs.existsSync(path.join(workspaceRoot, 'go.mod'))) {
-                    recommendedCommand = 'go test ./...';
-                    framework = 'Go (go test)';
-                } else if (fs.existsSync(path.join(workspaceRoot, 'pytest.ini')) || fs.existsSync(path.join(workspaceRoot, 'setup.py')) || fs.existsSync(path.join(workspaceRoot, 'pyproject.toml'))) {
-                    recommendedCommand = 'pytest';
-                    framework = 'Python (pytest)';
-                }
-
+                const detected = detectWorkspaceTestCommand(workspaceRoot);
                 res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
                 res.end(JSON.stringify({
                     success: true,
                     workspaceRoot,
-                    verifyCommand: recommendedCommand,
-                    recommendedCommand,
-                    framework
+                    ...detected
                 }));
             } catch (e) {
                 res.writeHead(500, { 'Content-Type': 'application/json' });

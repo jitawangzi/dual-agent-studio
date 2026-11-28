@@ -4,6 +4,7 @@ const closureActions=require('./audit-closure-actions');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { spawnSync } = require('child_process');
 const { trackedCall, interruptOpenAttempts } = require('./call-ledger');
 const { ensureBudget, startActiveTracking, stopActiveTracking, recoverBudget, remainingBudget } = require('./execution-budget');
 const {evidenceRefs, coverageDetails, evidenceInstructions}=require('./review-evidence');
@@ -69,6 +70,33 @@ function ensureReviewersStopped(record) {
         reviewer.activePid = null;
     }
 }
+function detectGitChangedFiles(workspaceRoot) {
+    try {
+        const gitOpts = {
+            cwd: workspaceRoot, windowsHide: true, encoding: 'utf8', timeout: 15000,
+            env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' }
+        };
+        const res = spawnSync('git', ['-c', 'core.quotepath=false', 'status', '--porcelain=v1', '-uall'], gitOpts);
+        if (res.status !== 0) return { isGit: false, files: [], source: 'none' };
+        const files = (res.stdout || '').split(/\r?\n/).filter(Boolean).map(line => {
+            let p = line.slice(3).trim();
+            if (p.includes(' -> ')) p = p.split(' -> ').pop().trim();
+            return p.replace(/^"|"$/g, '').replace(/\\/g, '/');
+        }).filter(p => p && !p.startsWith('.studio/') && !p.startsWith('.ai-workspace/'));
+        if (files.length) return { isGit: true, files: [...new Set(files)], source: 'working-tree' };
+        let last = spawnSync('git', ['-c', 'core.quotepath=false', 'diff', '--name-only', 'HEAD~1..HEAD'], gitOpts);
+        if (last.status !== 0) {
+            // Single-commit repository fallback
+            last = spawnSync('git', ['-c', 'core.quotepath=false', 'show', '--name-only', '--pretty=format:', 'HEAD'], gitOpts);
+        }
+        const prevFiles = last.status === 0
+            ? (last.stdout || '').split(/\r?\n/).map(s => s.trim().replace(/^"|"$/g, '').replace(/\\/g, '/')).filter(p => p && !p.startsWith('.studio/') && !p.startsWith('.ai-workspace/'))
+            : [];
+        return { isGit: true, files: [...new Set(prevFiles)], source: prevFiles.length ? 'last-commit' : 'clean' };
+    } catch {
+        return { isGit: false, files: [], source: 'none' };
+    }
+}
 class AuditWorkflow {
     constructor(store, {agent=invokeAgent, command=execute, snapshot=sourceSnapshot, catalog={}, preflight=checkReviewers, emit=()=>{}} = {}) {
         this.store=store; this.agent=agent; this.snapshot=snapshot; this.catalog=catalog; this.emit=emit; this.active=null;
@@ -129,9 +157,25 @@ class AuditWorkflow {
         if (!fs.statSync(workspaceRoot).isDirectory()) throw new Error('INVALID_WORKSPACE');
         if (!Array.isArray(config.reviewers) || !config.reviewers.length || config.reviewers.length>8) throw new Error('INVALID_REVIEWER_COUNT');
         const catalog=typeof this.catalog==='function'?this.catalog():this.catalog;
+        let effectiveScope = config.scope || '自有源码、测试和配置';
+        let gitDiffFiles = null;
+        if (config.scopeMode === 'git-diff') {
+            const detected = detectGitChangedFiles(workspaceRoot);
+            gitDiffFiles = detected;
+            if (!detected.isGit) {
+                throw new Error('NOT_A_GIT_REPOSITORY: 当前目录不是 Git 仓库，请切换为「审整个工程」或指定自定义范围。');
+            }
+            if (!detected.files.length) {
+                throw new Error('NO_GIT_CHANGES_FOUND: 当前仓库没有任何 Git 改动文件，请切换为「审整个工程」或指定自定义范围。');
+            }
+            const listed = detected.files.slice(0, 60).join(', ');
+            const more = detected.files.length > 60 ? ` 等共 ${detected.files.length} 个文件` : '';
+            effectiveScope = `仅审查当前 Git 改动文件（来源: ${detected.source}）：${listed}${more}。可只读查看直接关联调用方与测试。`;
+        }
         const record={id:crypto.randomUUID(),schemaVersion:'1.0',workspaceRoot,workspaceKey:workspaceKey(workspaceRoot),
             feature:typeof config.feature==='string'&&config.feature.trim()?config.feature.trim():'并行工程审核',
-            commonPrompt:text(config.commonPrompt,'commonPrompt'),scope:text(config.scope || '自有源码、测试和配置','scope'),
+            commonPrompt:text(config.commonPrompt,'commonPrompt'),scope:text(effectiveScope,'scope'),
+            scopeMode:config.scopeMode||'full',...(gitDiffFiles?{gitDiffFiles}:{}),
             concurrency:limit(config.concurrency,3,4),timeoutSeconds:limit(config.timeoutSeconds,1200,7200),
             reviewers:config.reviewers.map((r,i)=>({...normalizeReviewer(r,i,catalog),id:crypto.randomUUID(),sessionId:crypto.randomUUID(),
                 status:'QUEUED',report:null,error:'',activePid:null,attempt:0})),
@@ -420,6 +464,50 @@ Use findings:[] if no issue is found; never claim absolute bug-freedom.`;
         };
         this.active.promise=perform().finally(()=>{this.active=null;});return this.active.promise;
     }
+    async quickRepair(workflow, id, config = {}) {
+        if (this.active || workflow.active) throw new Error('WORKFLOW_BUSY');
+        const record = this.store.read('audits', id);
+        if (record.status === 'INVALIDATED') throw new Error('AUDIT_INVALIDATED');
+        if (!['COMPLETED', 'PARTIAL', 'STOPPED', 'INTERRUPTED'].includes(record.status)) throw new Error('AUDIT_NOT_READY');
+        ensureReviewersStopped(record);
+        if (config.workspaceRoot && workspaceKey(config.workspaceRoot) !== record.workspaceKey) throw new Error('AUDIT_WORKSPACE_MISMATCH');
+        const presented = presentAudit(record);
+        const sevSet = new Set((Array.isArray(config.severities) && config.severities.length ? config.severities : ['CRITICAL', 'HIGH']).map(s => String(s).toUpperCase()));
+        const includeSuggestions = config.includeSuggestions === true;
+        let selected;
+        if (Array.isArray(config.findingIds) && config.findingIds.length) {
+            const want = new Set(config.findingIds);
+            selected = presented.findings.filter(f => want.has(f.id) && f.category !== 'QUESTION');
+        } else {
+            selected = presented.findings.filter(f =>
+                (f.category === 'BUG' || f.category === 'RISK' || (includeSuggestions && f.category === 'SUGGESTION')) &&
+                sevSet.has(f.severity)
+            );
+        }
+        if (!selected.length) throw new Error('NO_MATCHING_FINDINGS_FOR_REPAIR');
+        const note = typeof config.note === 'string' && config.note.trim()
+            ? config.note.trim()
+            : `一键自动修复：筛选 [${[...sevSet].join('/')}] 级发现进入无人修复-复审闭环`;
+        for (const f of selected) {
+            if (!f.repairable) {
+                applyTriage(record, {
+                    findingId: f.id,
+                    evidenceKey: f.evidenceKey,
+                    verificationKey: f.verificationKey || '',
+                    version: f.triageVersion || 0,
+                    status: f.category === 'SUGGESTION' ? 'ACCEPTED' : 'CONFIRMED',
+                    note
+                });
+            }
+        }
+        this.save(record);
+        return this.repair(workflow, id, {
+            ...config,
+            workspaceRoot: record.workspaceRoot,
+            findingIds: selected.map(f => f.id),
+            acceptPartial: config.acceptPartial !== false
+        });
+    }
     async targetedPreview(id, body = {}) {
         const record = this.store.read('audits', id);
         const wsRoot = body.workspaceRoot ? fs.realpathSync(text(body.workspaceRoot, 'workspaceRoot')) : record.workspaceRoot;
@@ -568,4 +656,4 @@ Use findings:[] if no issue is found; never claim absolute bug-freedom.`;
         return this.launch(childRecord);
     }
 }
-module.exports={AuditWorkflow,parseReport,aggregate};
+module.exports={AuditWorkflow,parseReport,aggregate,detectGitChangedFiles};

@@ -14,6 +14,7 @@ const { validateReceipt, aggregate } = require('./review-packages');
 const { correctionLimit, isOutputFormatError, correctionPrompt, sourceEvidenceFloor, assertSourceEvidenceFloor } = require('./review-output-recovery');
 const { classifyProviderError } = require('./provider-errors');
 const { reviewOutput } = require('./agy-review-output.js');
+const { isAgyProvider } = require('./agy-providers');
 const contexts = require('./review-contexts');
 const activity = require('./review-activity');
 const liveness = require('./review-liveness');
@@ -47,7 +48,11 @@ function applyReview(run, report, snapshot) {
     report.coverageDetails=coverageDetails(report.coverageDetails,report.scopeComplete);
     for(const item of [...report.issues,...report.verifications,...(report.acceptanceChecks||[])]) item.evidenceRefs=evidenceRefs(item.evidenceRefs,run.testGate,snapshot);
     const seen = new Set();
-    let added = 0, reopened = 0;
+    const blockingSeverities = Array.isArray(run.config?.blockingSeverities) && run.config.blockingSeverities.length
+        ? run.config.blockingSeverities
+        : null;
+    const isBlockingSeverity = severity => !blockingSeverities || blockingSeverities.includes(severity);
+    let added = 0, reopened = 0, blockingAdded = 0, blockingReopened = 0;
     for (const finding of report.issues) {
         const file = requiredText(finding.file, 'file').replace(/\\/g, '/');
         const problem = requiredText(finding.problem, 'problem');
@@ -62,7 +67,11 @@ function applyReview(run, report, snapshot) {
             bug = { id: `BUG-${String(run.bugs.length + 1).padStart(4, '0')}`, fingerprint,
                 firstSeenRound: run.round, status: 'OPEN', history: [] };
             run.bugs.push(bug); added++;
-        } else if (bug.status === CLOSED) { reopened++; bug.status = 'REOPENED'; }
+            if (isBlockingSeverity(finding.severity)) blockingAdded++;
+        } else if (bug.status === CLOSED) {
+            reopened++; bug.status = 'REOPENED';
+            if (isBlockingSeverity(finding.severity)) blockingReopened++;
+        }
         else { bug.status = 'OPEN'; }
         if (seen.has(bug.id)) throw new Error('DUPLICATE_FINDING');
         seen.add(bug.id);
@@ -85,6 +94,7 @@ function applyReview(run, report, snapshot) {
         bug.history.push({ round: run.round, status: bug.status, evidence, evidenceRefs:check.evidenceRefs, snapshot, at: now() });
     }
     const pending = run.bugs.filter(b => b.status !== CLOSED);
+    const blockingPending = blockingSeverities ? pending.filter(b => blockingSeverities.includes(b.severity)) : pending;
     let criteriaPassed=true,criteriaBlocked=false;
     if(run.acceptanceCriteria?.length){
         const checks=report.acceptanceChecks;
@@ -98,13 +108,13 @@ function applyReview(run, report, snapshot) {
         if(report.acceptanceComplete!==criteriaPassed)throw new Error('CONTRADICTORY_ACCEPTANCE_RESULT');
     }
     if (run.mode === 'plan' && typeof report.acceptanceComplete !== 'boolean') throw new Error('PLAN_ACCEPTANCE_MISSING');
-    const clean = criteriaPassed && report.verdict === 'APPROVED' && report.scopeComplete && (run.mode !== 'plan' || report.acceptanceComplete) && !pending.length && !added && !reopened &&
+    const clean = criteriaPassed && report.verdict === 'APPROVED' && report.scopeComplete && (run.mode !== 'plan' || report.acceptanceComplete) && !blockingPending.length && !blockingAdded && !blockingReopened &&
         run.testGate?.status === 'PASS' && run.testGate.snapshot === snapshot;
     run.cleanRounds = clean ? run.cleanRounds + 1 : 0;
-    run.lastReview = { ...report, snapshot, added, reopened, pending: pending.length, approval: run.approval, at: now() };
+    run.lastReview = { ...report, snapshot, added, reopened, pending: pending.length, blockingPending: blockingPending.length, approval: run.approval, at: now() };
     run.history.push({ round: run.round, devSubmission: run.currentDevSubmission,
         reviewVerdict: { ...report, verdict: clean ? 'APPROVED' : 'REJECTED' }, snapshot, approval: run.approval, acceptanceCriteria: run.acceptanceCriteria, testGate:run.testGate, changeEvidence:run.changeEvidence, reviewMaterials:run.reviewMaterials, ...(run.config?.reviewMode===whole.MODE?{wholeTaskBaseline:run.wholeTaskBaseline,wholeReviewMaterial:run.wholeReviewMaterial,wholeReviewAttempt:run.wholeReviewAttempt}:{}), reviewArtifact:run.lastResponseArtifact, reviewPromptArtifact:run.lastReviewPromptArtifact });
-    return { clean, pending, needsDecision: criteriaBlocked || report.verdict === 'NEEDS_DECISION' || pending.some(b => b.status === 'DISPUTED') };
+    return { clean, pending, blockingPending, needsDecision: criteriaBlocked || report.verdict === 'NEEDS_DECISION' || blockingPending.some(b => b.status === 'DISPUTED') };
 }
 async function git(workspace, args, signal) {
     return execute('git', args, { cwd: workspace, signal, timeoutMs: 60000 });
@@ -155,7 +165,7 @@ class Workflow {
         if(![whole.MODE,'segmented'].includes(reviewMode))throw Error('INVALID_REVIEW_MODE');
         if(config.controllerManagedReview===true&&reviewMode!==whole.MODE)throw Error('CONTROLLER_WHOLE_REVIEW_REQUIRED');
         if(reviewMode===whole.MODE&&(config.reviewContexts!==undefined||config.reviewOutputCorrections>0||config.cleanRoundsRequired>1||config.reviewLiveness?.autoRecover===true))throw Error('WHOLE_REVIEW_SINGLE_INVOCATION_REQUIRED');
-        if(reviewMode===whole.MODE&&!(config.reviewProvider==='antigravity'&&config.reviewModel&&config.reviewReasoningEffort))throw Error('WHOLE_REVIEW_NATIVE_IDENTITY_REQUIRED: explicit antigravity model and effort are required');
+        if(reviewMode===whole.MODE&&!(isAgyProvider(config.reviewProvider)&&config.reviewModel&&config.reviewReasoningEffort))throw Error('WHOLE_REVIEW_NATIVE_IDENTITY_REQUIRED: explicit antigravity model and effort are required');
         const plan = mode === 'plan' ? this.store.approvedPlan({ ...config, workspaceRoot }) : null;
         const taskPrompt = plan ? plan.finalPlan : requiredText(config.taskPrompt, 'taskPrompt');
         const int = (value, fallback, max) => {
@@ -163,12 +173,25 @@ class Workflow {
             if (!Number.isInteger(n) || n < 1 || n > max) throw new Error('INVALID_RUN_LIMIT');
             return n;
         };
+        const allowNoTestGate = config.allowNoTestGate === true;
+        const blockingSeverities = config.blockingSeverities === undefined || config.blockingSeverities === null
+            ? null
+            : (() => {
+                if (!Array.isArray(config.blockingSeverities) || !config.blockingSeverities.length) throw new Error('INVALID_BLOCKING_SEVERITIES');
+                const normalizedSevs = [...new Set(config.blockingSeverities.map(s => String(s || '').trim().toUpperCase()))];
+                if (normalizedSevs.some(s => !['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'].includes(s))) throw new Error('INVALID_BLOCKING_SEVERITIES');
+                return normalizedSevs;
+            })();
+        const rawVerify = typeof config.verifyCommand === 'string' ? config.verifyCommand.trim() : '';
+        const verifyCommand = allowNoTestGate && !rawVerify ? 'NO_TEST_GATE' : requiredText(config.verifyCommand, 'verifyCommand');
         const normalized = { workspaceRoot, mode, taskPrompt,
             reviewMode, reviewRepositories:config.reviewRepositories||[], ...(config.taskOwnership===undefined?{}:{taskOwnership:config.taskOwnership}),...(config.reviewBaseline===undefined?{}:{reviewBaseline:config.reviewBaseline}),
             reviewMaterials: materials.options(config.reviewMaterials),
             feature: String(config.feature || (mode === 'audit' ? '工程审查与修复' : '方案实施')),
             scope: String(plan?.scope || config.scope || '整个工程：自有源码、测试、配置；排除依赖、构建产物与生成文件'),
-            verifyCommand: requiredText(config.verifyCommand, 'verifyCommand'),
+            verifyCommand,
+            allowNoTestGate,
+            ...(blockingSeverities ? { blockingSeverities } : {}),
             maxRounds: int(config.maxRounds, 6, 50), cleanRoundsRequired: int(config.cleanRoundsRequired, reviewMode===whole.MODE?1:2, 5),
             maxSelfHealAttempts: int(config.maxSelfHealAttempts, 3, 10),
             acceptedReviewLimitations: Array.isArray(config.acceptedReviewLimitations)?config.acceptedReviewLimitations.map(s=>String(s)):[],
@@ -181,12 +204,12 @@ class Workflow {
             devModel: String(config.devModel || ''), reviewModel: String(config.reviewModel || ''),
             devReasoningEffort: String(config.devReasoningEffort || ''), reviewReasoningEffort: String(config.reviewReasoningEffort || ''),
             devSessionId: crypto.randomUUID(), reviewSessionId: crypto.randomUUID() };
-        if(config.reviewContexts!==undefined){normalized.reviewContexts=contexts.options(config.reviewContexts);if(normalized.reviewProvider!=='antigravity')throw new Error('REVIEW_CONTEXT_PROVIDER_REQUIRED');}
-        if(config.reviewLiveness!==undefined&&normalized.reviewProvider!=='antigravity')throw new Error('REVIEW_LIVENESS_PROVIDER_REQUIRED');
-        if(normalized.reviewProvider==='antigravity')normalized.reviewLiveness=liveness.options(reviewMode===whole.MODE?{...config.reviewLiveness,autoRecover:false,postTerminalExitSeconds:15}:config.reviewLiveness);
+        if(config.reviewContexts!==undefined){normalized.reviewContexts=contexts.options(config.reviewContexts);if(!isAgyProvider(normalized.reviewProvider))throw new Error('REVIEW_CONTEXT_PROVIDER_REQUIRED');}
+        if(config.reviewLiveness!==undefined&&!isAgyProvider(normalized.reviewProvider))throw new Error('REVIEW_LIVENESS_PROVIDER_REQUIRED');
+        if(isAgyProvider(normalized.reviewProvider))normalized.reviewLiveness=liveness.options(reviewMode===whole.MODE?{...config.reviewLiveness,autoRecover:false,postTerminalExitSeconds:15}:config.reviewLiveness);
         if (normalized.maxRounds < normalized.cleanRoundsRequired) throw new Error('MAX_ROUNDS_BELOW_CLEAN_ROUNDS');
-        if (/^\s*(exit\s+0|true|echo\s+.*)\s*;?\s*$/i.test(normalized.verifyCommand)) throw new Error('REAL_TEST_COMMAND_REQUIRED');
-        const supported = ['claude', 'copilot', 'codex', 'antigravity', 'aider', 'pi', 'cursor', 'mock'];
+        if (!allowNoTestGate && /^\s*(exit\s+0|true|echo\s+.*)\s*;?\s*$/i.test(normalized.verifyCommand)) throw new Error('REAL_TEST_COMMAND_REQUIRED');
+        const supported = ['claude', 'copilot', 'codex', 'antigravity', 'agy1', 'aider', 'pi', 'cursor', 'mock'];
         if (![normalized.devProvider, normalized.reviewProvider].every(p => supported.includes(p))) throw new Error('UNSUPPORTED_PROVIDER');
         const run = { id: crypto.randomUUID(), schemaVersion: '2.0', workspaceRoot, workspaceKey: workspaceKey(workspaceRoot),
             config: normalized, mode, feature: normalized.feature, taskPrompt, status: 'CREATED',
@@ -461,10 +484,10 @@ class Workflow {
         const request = { provider: run.config[`${prefix}Provider`], model: run.config[`${prefix}Model`],
             reasoningEffort: run.config[`${prefix}ReasoningEffort`], sessionId: run[`${prefix}SessionId`],
             workspaceRoot: run.workspaceRoot, role, prompt,
-            requireSessionContinuation: role === 'review' && run.config.reviewProvider === 'antigravity' && (recovery.requireSessionContinuation || (run.materialReviewProgress?.parts.length || 0) > 0),
+            requireSessionContinuation: role === 'review' && isAgyProvider(run.config.reviewProvider) && (recovery.requireSessionContinuation || (run.materialReviewProgress?.parts.length || 0) > 0),
             sessionDirectory: path.join(this.store.root, 'sessions') };
         if(role==='review'&&recovery.context){request.sessionId=recovery.sessionId;request.requireSessionContinuation=recovery.requireSessionContinuation;}
-        if (role === 'review' && request.provider === 'antigravity') request.reviewOutputKind = recovery.maintenance ? 'review' : run.phase === 'TARGET_REVIEW' ? 'targeted' : 'review';
+        if (role === 'review' && isAgyProvider(request.provider)) request.reviewOutputKind = recovery.maintenance ? 'review' : run.phase === 'TARGET_REVIEW' ? 'targeted' : 'review';
         if(role==='review'&&run.config.reviewMode===whole.MODE){request.reviewOutputKind='whole';request.wholeChangeReview=true;request.wholeChangeIds=whole.read(path.dirname(this.store.file('runs',run.id)),run.wholeReviewMaterial).changes.map(c=>c.id);request.requireSessionContinuation=false;}
         // Ledger checkpoints: before the provider, after output, after validation (accept).
         const meta = { stepId: `round-${run.round}:${run.phase}`, role, phase: run.phase, provider: request.provider,
@@ -543,7 +566,7 @@ Return ONLY JSON:
 {"verdict":"APPROVED|REJECTED|NEEDS_DECISION","summary":"...","scopeComplete":true,"acceptanceComplete":true,"coverage":["files inspected and checks performed; acceptance criteria and their evidence"],
 "issues":[{"file":"relative path","lineRange":"10-20","severity":"LOW|MEDIUM|HIGH|CRITICAL","problem":"...","evidence":"reproduction or code evidence","acceptance":"how to prove fixed","fixSuggestion":"..."}],
 "verifications":[{"id":"BUG-0001","result":"RESOLVED|UNRESOLVED|DISPUTED","evidence":"..."}]}
-Do not list the same bug in both issues and verifications. APPROVED requires no outstanding confirmed bugs and complete scope.`;
+Do not list the same bug in both issues and verifications. ${run.config?.blockingSeverities?.length ? `Blocking severities for approval: ${run.config.blockingSeverities.join(', ')}. Non-blocking observations may still be reported without blocking APPROVED.` : 'APPROVED requires no outstanding confirmed bugs and complete scope.'}`;
     }
     async prepareReviewMaterials(run, snapshot, signal, basePrompt, endInstructions = reviewSchema, validateOnly = false) {
         if (!this.reusableGate(run,snapshot)) throw new Error('REVIEW_MATERIAL_GATE_INVALID');
@@ -598,7 +621,7 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
         const epoch=contexts.open(this,run,material,targeted);
         const identity = hash(JSON.stringify({id:material.manifest.id,round:run.round,phase:run.phase,
             session:run.reviewSessionId,provider:run.config.reviewProvider,model:run.config.reviewModel,effort:run.config.reviewReasoningEffort,
-            ...(run.config.reviewProvider==='antigravity'?{schemaPolicy:reviewOutput(targeted?'targeted':'review').policy}:{}),...(epoch?{epochId:epoch.id}:{})}));
+            ...(isAgyProvider(run.config.reviewProvider)?{schemaPolicy:reviewOutput(targeted?'targeted':'review').policy}:{}),...(epoch?{epochId:epoch.id}:{})}));
         if(epoch&&run.materialReviewProgress?.identity&&run.materialReviewProgress.identity!==identity)throw new Error('REVIEW_CONTEXT_PROGRESS_BINDING_CHANGED');
         if(run.materialReviewProgress?.identity!==identity)run.materialReviewProgress={identity,packageId:material.manifest.id,parts:[]};
         const progress=run.materialReviewProgress;
@@ -607,7 +630,7 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
         // Capture all review inputs, including approval and test metadata, before any
         // call. Revalidate before correction AND after it, without replaying DEV/tests.
         const binding=()=>hash(JSON.stringify({config:run.config,session:run.reviewSessionId,approval:run.approval,decisions:run.decisions,
-            ...(run.config.reviewProvider==='antigravity'?{schemaPolicy:reviewOutput(targeted?'targeted':'review').policy}:{}),
+            ...(isAgyProvider(run.config.reviewProvider)?{schemaPolicy:reviewOutput(targeted?'targeted':'review').policy}:{}),
             criteria:run.acceptanceCriteria,task:run.taskPrompt,gate:run.testGate,material:run.reviewMaterials}));
         const originalBinding=binding();
         const assertCurrent=async()=>{
@@ -710,7 +733,7 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
                         // trackedCall has already persisted INVALID_RESPONSE and charged
                         // its attempt. Never catch/retry a failed native invocation here.
                         const attempt=run.callLedger?.attempts.at(-1);
-                        const eligible=run.config.reviewProvider==='antigravity'&&attempt?.status==='INVALID_RESPONSE'&&isOutputFormatError(error);
+                        const eligible=isAgyProvider(run.config.reviewProvider)&&attempt?.status==='INVALID_RESPONSE'&&isOutputFormatError(error);
                         if(!eligible)throw error;
                         if(error.sourceEvidenceFloor){
                             evidenceFloors.push(error.sourceEvidenceFloor);
@@ -794,13 +817,18 @@ Do not list the same bug in both issues and verifications. APPROVED requires no 
                     const continuationPrompt = run.continuation ? `EXPLICIT CONTINUATION of interrupted ${run.resumeFrom} in the SAME independent developer session.
 Read actual files, persisted evidence and current task state before acting. Preserve already-completed source changes and evidence; do not blindly replay mutations. Finish unfinished implementation, validation reporting and developer/SOP finalization for this task. Obey the target repository's SOP takeover/ownership rules if applicable; do not automatically claim or alter an ownership registry. Do not invent successful tests. Previous output may be partial or unvalidated.
 ` : '';
+                    const openBugs = run.bugs.filter(b => b.status !== CLOSED);
+                    const blockingSevs = Array.isArray(run.config?.blockingSeverities) && run.config.blockingSeverities.length ? run.config.blockingSeverities : null;
+                    const bugsSection = blockingSevs
+                        ? `Blocking bugs (MUST fix; severities ${blockingSevs.join('/')}):\n${JSON.stringify(openBugs.filter(b => blockingSevs.includes(b.severity)))}\nNon-blocking observations (optional; do NOT waste extra rounds on these):\n${JSON.stringify(openBugs.filter(b => !blockingSevs.includes(b.severity)))}`
+                        : JSON.stringify(openBugs);
                     const prompt = `${continuationPrompt}Implement the task in ${run.workspaceRoot}. Do not commit or push.
 Task / approved plan: ${run.taskPrompt}
 Human decisions: ${JSON.stringify(run.decisions || [])}
 Scope: ${run.config.scope}
 ${run.mode === 'plan' ? 'Implement ONLY the human-approved plan. If it requires scope changes, return JSON {"needsDecision":true,"summary":"reason and proposed change"} without extending scope.' : ''}
 Fix the outstanding bugs; add regression tests where appropriate. Never close bugs yourself.
-${JSON.stringify(run.bugs.filter(b => b.status !== CLOSED))}
+${bugsSection}
 Last independent review: ${JSON.stringify(run.lastReview)}
 Last test evidence: ${JSON.stringify(run.testGate)}
 Return ONLY JSON {"summary":"changes and validation","needsDecision":boolean,"fixes":[{"id":"BUG-0001","summary":"fix or disagreement evidence"}]}. Set needsDecision honestly; controllerManagedReview=${run.config.controllerManagedReview===true} structurally parks successful completion for controller material preparation regardless of this flag.`;
@@ -841,14 +869,19 @@ Return ONLY JSON {"summary":"changes and validation","needsDecision":boolean,"fi
                     if (run.lastReview && run.lastReview.snapshot !== before) run.cleanRounds = 0;
                     const testStartedAt = Date.now();
                     const testTimeoutMs = this.executionTimeout(run, testStartedAt);
+                    const skipTestGate = run.config.allowNoTestGate === true && (!run.config.verifyCommand || run.config.verifyCommand === 'NO_TEST_GATE' || /^\s*(exit\s+0|true)\s*;?\s*$/i.test(run.config.verifyCommand));
                     let result;
-                    try { result = await this.command('pwsh', ['-NoProfile', '-Command', run.config.verifyCommand], {
-                        cwd: run.workspaceRoot, signal, timeoutMs: testTimeoutMs, deadlineUnixMs: testStartedAt + testTimeoutMs,
-                        onSpawn: proc => { run.activePid = proc.pid; this.save(run, 'test_process_started', { pid: proc.pid }); },
-                        onOutput: (text, type) => this.emit('log', { time: now(), type, message: text, runId: run.id }) });
-                    } catch (error) {
-                        if (/EXECUTION_TIMEOUT/.test(error.message) && remainingActiveMilliseconds(run) === 0) throw new Error('BUDGET_EXHAUSTED: MAX_ACTIVE_SECONDS_EXCEEDED');
-                        throw error;
+                    if (skipTestGate) {
+                        result = { code: 0, stdout: 'Test gate skipped by configuration (allowNoTestGate=true). Code review remains enforced.\n', stderr: '' };
+                    } else {
+                        try { result = await this.command('pwsh', ['-NoProfile', '-Command', run.config.verifyCommand], {
+                            cwd: run.workspaceRoot, signal, timeoutMs: testTimeoutMs, deadlineUnixMs: testStartedAt + testTimeoutMs,
+                            onSpawn: proc => { run.activePid = proc.pid; this.save(run, 'test_process_started', { pid: proc.pid }); },
+                            onOutput: (text, type) => this.emit('log', { time: now(), type, message: text, runId: run.id }) });
+                        } catch (error) {
+                            if (/EXECUTION_TIMEOUT/.test(error.message) && remainingActiveMilliseconds(run) === 0) throw new Error('BUDGET_EXHAUSTED: MAX_ACTIVE_SECONDS_EXCEEDED');
+                            throw error;
+                        }
                     }
                     run.activePid = null;
                     const wholeAfter=wholeBefore?whole.stableCapture(run,wholeDirectory):null;
@@ -858,7 +891,7 @@ Return ONLY JSON {"summary":"changes and validation","needsDecision":boolean,"fi
                     const output = `${result.stdout}\n${result.stderr}`;
                     const testArtifact=`tests-${run.round}-${run.failures}-${crypto.randomUUID()}.txt`;
                     fs.writeFileSync(this.store.file('runs', run.id, testArtifact), output);
-                    run.testGate = { status: result.code === 0 && !sourceChanged ? 'PASS' : 'FAIL', exitCode: result.code,
+                    run.testGate = { status: result.code === 0 && !sourceChanged ? 'PASS' : 'FAIL', exitCode: result.code, skipped: skipTestGate,
                         artifact:testArtifact, evidenceDigest:hash(output), truncated:output.length>16000, beforeSnapshot:before, snapshot: after, command: run.config.verifyCommand, output: output.slice(-16000), at: now(),
                         sourceChanged, materialSourceIdentity:materialAfter.snapshot,materialPolicyVersion:materials.VERSION };
                     if(wholeAfter)run.testGate.wholeSourceIdentity=wholeAfter.identity;

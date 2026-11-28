@@ -1,4 +1,4 @@
-# Shared provider contract for discussion, implementation and review.
+﻿# Shared provider contract for discussion, implementation and review.
 # Prompts always use stdin or a UTF-8 file, never a quoted command-line prompt.
 function Invoke-AgentText {
     param(
@@ -15,6 +15,7 @@ function Invoke-AgentText {
     if ($DeadlineUnixMs -eq 0 -or $localDeadline -lt $DeadlineUnixMs) { $DeadlineUnixMs = $localDeadline }
     if ($DeadlineUnixMs -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { throw 'EXECUTION_TIMEOUT: Provider deadline exhausted.' }
     $providerName = $Provider.ToLowerInvariant()
+    $isAgy = $providerName -in @('antigravity', 'agy1')
     $readOnly = $Role -ne 'dev'
     if ($providerName -eq 'mock') {
         if ($Role -eq 'plan-investigate') {
@@ -28,6 +29,20 @@ function Invoke-AgentText {
             $otherProposals = $proposalLine | ConvertFrom-Json
             $mockReviews = @($otherProposals | ForEach-Object { @{proposalId=$_.id;position='NEEDS_INFO';reason='Mock 未评估真实可行性，请调用真实模型'} })
             return (@{reviews=$mockReviews;questions=@()} | ConvertTo-Json -Depth 8 -Compress)
+        }
+        if ($Role -eq 'plan-synthesize') {
+            $allLine = [regex]::Match($Prompt, '(?m)^All proposals: (.+)$').Groups[1].Value
+            $allProposals = $allLine | ConvertFrom-Json
+            $firstId = if ($allProposals.Count -gt 0) { $allProposals[0].id } else { 'P-1-1' }
+            $deferred = @($allProposals | Select-Object -Skip 1 | ForEach-Object { $_.id })
+            return (@{
+                recommendedSummary = 'Mock 收敛总结：采纳第一项演示方案，暂缓其余项（仅用于流程演示）。'
+                recommendedProposalIds = @($firstId)
+                deferredProposalIds = $deferred
+                tradeoffs = @('Mock 演示权衡：真实模型将给出基于源码的权衡对比')
+                blockingQuestions = @()
+                unifiedPlan = "# Mock 推荐实施方案`n- 采纳提案 $firstId 并执行回归验证（Mock 流程演示）"
+            } | ConvertTo-Json -Depth 8 -Compress)
         }
         if ($Role -eq 'verify-finding') { return '{"verdict":"INSUFFICIENT_EVIDENCE","summary":"Mock verification only","evidence":"Mock does not inspect source","steps":["Use a real verifier to inspect source and reproduce"],"expected":"Real source evidence","actual":"No actual model verification","limitations":"Mock cannot establish whether the finding is valid","executionQuote":""}' }
         if ($Role -eq 'arbitration') {
@@ -92,7 +107,8 @@ function Invoke-AgentText {
         'claude' { @('claude.exe', 'claude', 'claude.ps1', 'claude.cmd') }
         'copilot' { @('copilot', 'copilot.ps1', 'copilot.cmd') }
         'codex' { @('codex', 'codex.ps1', 'codex.cmd') }
-        'antigravity' { @('agy', 'agy.exe') }
+        'antigravity' { @('agy', 'agy.exe', 'agy.ps1', 'agy.cmd') }
+        'agy1' { @('agy1', 'agy1.exe', 'agy1.ps1', 'agy1.cmd') }
         'aider' { @('aider', 'aider.exe', 'aider.ps1', 'aider.cmd') }
         'pi' { @('pi', 'pi.ps1', 'pi.cmd') }
         'cursor' { @('agent', 'agent.exe', 'agent.ps1', 'agent.cmd') }
@@ -109,7 +125,7 @@ function Invoke-AgentText {
     $promptFile = $null; $lastMessageFile = $null; $streamArguments = @{}
     $ownedSchemaDirectory = $null; $agyReviewOutput = $null
     try {
-        if ($providerName -eq 'antigravity' -and $Role -eq 'review') {
+        if ($isAgy -and $Role -eq 'review') {
             if ($WholeChangeReview) { $envMap['GIT_OPTIONAL_LOCKS'] = '0' }
             . (Join-Path $PSScriptRoot 'agy-review-output.ps1')
             $agyReviewOutput = Get-AgyReviewOutput -Kind $ReviewOutputKind -WholeChangeIds $WholeChangeIds
@@ -224,7 +240,7 @@ function Invoke-AgentText {
                 if ($readOnly) { $arguments += @('--chat-mode', 'ask') }
                 $stdin = ''
             }
-            'antigravity' {
+            { $_ -in @('antigravity', 'agy1') } {
                 # Stream input preserves multiline prompts without asking the agent to
                 # read a temporary file outside the target repository's read-only roots.
                 $arguments = @('--dangerously-skip-permissions', '--print-timeout', '25m', '--input-format', 'stream-json', '--output-format', 'stream-json', '--print=')
@@ -247,12 +263,12 @@ function Invoke-AgentText {
                 if ($Model) { $arguments += @('--model', $Model) }
             }
         }
-        if ($providerName -eq 'antigravity') {
+        if ($isAgy) {
             . (Join-Path $PSScriptRoot 'agy-session.ps1')
             $schemaPolicy = ''
             $expectedSchema = $null
             if ($agyReviewOutput) { $arguments += @('--json-schema', $ResponseSchemaPath); $schemaPolicy = $agyReviewOutput.Policy; $expectedSchema = $agyReviewOutput.Schema }
-            $agySession = Initialize-AgyNativeSession -CliArguments $arguments -Prompt $Prompt -WorkspaceRoot $WorkspaceRoot -Role $Role -SessionId $SessionId -SessionFile $sessionFile -RequireSessionContinuation $RequireSessionContinuation -SchemaPolicy $schemaPolicy -ExpectedSchema $expectedSchema
+            $agySession = Initialize-AgyNativeSession -CliArguments $arguments -Prompt $Prompt -WorkspaceRoot $WorkspaceRoot -Role $Role -SessionId $SessionId -SessionFile $sessionFile -RequireSessionContinuation $RequireSessionContinuation -SchemaPolicy $schemaPolicy -ExpectedSchema $expectedSchema -Provider $providerName
             $arguments = $agySession.Arguments
             $stdin = $agySession.Stdin
             $streamArguments.OnStdoutLine = $agySession.OnStdoutLine
@@ -273,7 +289,7 @@ function Invoke-AgentText {
             $codexDiagnosticBox.value=$script:StudioCliDiagnostic
         }
         if ($WholeChangeReview) {
-            if ($providerName -cne 'antigravity' -or $Role -cne 'review' -or $ReviewOutputKind -cne 'whole' -or -not $readOnly -or $arguments -notcontains '--mode' -or $arguments -notcontains 'plan') { throw 'WHOLE_REVIEW_NATIVE_CONTRACT_INVALID' }
+            if (-not $isAgy -or $Role -cne 'review' -or $ReviewOutputKind -cne 'whole' -or -not $readOnly -or $arguments -notcontains '--mode' -or $arguments -notcontains 'plan') { throw 'WHOLE_REVIEW_NATIVE_CONTRACT_INVALID' }
             $proofVariable = Get-Variable StudioAgyPublicProof -Scope Script -ErrorAction SilentlyContinue
             if (-not $proofVariable) { throw 'WHOLE_REVIEW_NATIVE_PROOF_REQUIRED' }
             $proofVariable.Value.value.nativeInvocation = @{provider=$providerName;model=$Model;reasoningEffort=$ReasoningEffort;wholeChangeReview=$true;readOnlyMode='plan';executable=$command.Source;hardWriteSandbox=$false;permissionLimitation='AGY plan mode only; no independently verified OS write sandbox';arguments=$arguments}
@@ -282,7 +298,7 @@ function Invoke-AgentText {
         $result = Invoke-CliWithTimeout -ExecutablePath $command.Source -Arguments $arguments -StdinText $stdin -WorkingDirectory $WorkspaceRoot -EnvironmentVariables $envMap -RoleName "$Role ($Provider)" -TimeoutMilliseconds $TimeoutMilliseconds -DeadlineUnixMs $DeadlineUnixMs @streamArguments
         # Check exit status BEFORE accepting even syntactically valid JSON.
         if ($result.ExitCode -ne 0) {
-            if ($providerName -eq 'antigravity') { throw (Get-AgyPublicFailure $result.Stderr) }
+            if ($isAgy) { throw (Get-AgyPublicFailure $result.Stderr) }
             throw "AGENT_EXECUTION_FAILED: $Provider exited $($result.ExitCode): $($result.Stderr)"
         }
         $answer = $result.Stdout.Trim()
@@ -299,7 +315,7 @@ function Invoke-AgentText {
             }
         }
         if ($providerName -eq 'claude' -and $SessionId) { Write-MailboxState -MailboxPath $sessionFile -StateObj @{ id = $SessionId } }
-        if ($providerName -eq 'antigravity') { $answer = & $agySession.Complete $result.Stdout }
+        if ($isAgy) { $answer = & $agySession.Complete $result.Stdout }
         # Do not turn a wrong receipt into an execution failure: the caller's
         # authoritative validators retain their existing bounded correction path.
         # Reject empty/non-object/duplicated JSON here; never recover from ERROR.

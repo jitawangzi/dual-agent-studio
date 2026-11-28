@@ -8,6 +8,7 @@ const { reviewOutput } = require('./agy-review-output.js');
 const { CliDiagnostics } = require('./cli-diagnostics');
 const { Watchdog } = require('./review-liveness');
 const publicProof=require('./agy-public-proof');
+const { isAgyProvider } = require('./agy-providers');
 
 const DEFAULT_TIMEOUT_MS = 1800000;
 const MAX_TIMEOUT_MS = 86400000;
@@ -87,9 +88,10 @@ async function invokeAgent(request, options = {}) {
     const input = path.join(directory, 'input.json'), output = path.join(directory, 'output.txt');
     const schemaFile = path.join(directory, 'review-schema.json');
     const provider=request.provider?.toLowerCase();
-    const diagnostic = ['antigravity','codex'].includes(provider) ? new CliDiagnostics({attemptId:options.attemptId||crypto.randomUUID(),file:options.diagnosticPath,onDiagnostic:options.onDiagnostic}) : null;
-    const proofFile=provider==='antigravity'&&diagnostic&&request.role==='review'?(options.publicProofPath||(options.diagnosticPath?options.diagnosticPath.replace(/\.diagnostic\.json$/,'')+'.public-result.json':directory+'.public-result.json')):null;
-    const watchdog=provider==='antigravity'&&diagnostic&&options.reviewLiveness?new Watchdog(options.reviewLiveness,Date.now(),deadlineUnixMs):null;
+    const isAgy = isAgyProvider(provider);
+    const diagnostic = (isAgy || provider === 'codex') ? new CliDiagnostics({attemptId:options.attemptId||crypto.randomUUID(),file:options.diagnosticPath,onDiagnostic:options.onDiagnostic}) : null;
+    const proofFile=isAgy&&diagnostic&&request.role==='review'?(options.publicProofPath||(options.diagnosticPath?options.diagnosticPath.replace(/\.diagnostic\.json$/,'')+'.public-result.json':directory+'.public-result.json')):null;
+    const watchdog=isAgy&&diagnostic&&options.reviewLiveness?new Watchdog(options.reviewLiveness,Date.now(),deadlineUnixMs):null;
     let cleanupVerified=false;
     try {
         const transport = { ...request, timeoutMs, deadlineUnixMs };
@@ -102,7 +104,7 @@ async function invokeAgent(request, options = {}) {
             transport.publicProofPath=path.resolve(proofFile);
         }
         if(watchdog)transport.postTerminalExitMs=watchdog.config.postTerminalExitSeconds*1000;
-        if (request.provider?.toLowerCase() === 'antigravity' && request.role === 'review') {
+        if (isAgy && request.role === 'review') {
             const contract = reviewOutput(request.reviewOutputKind,request.wholeChangeIds);
             fs.writeFileSync(schemaFile, JSON.stringify(contract.schema), { encoding: 'utf8', flag: 'wx' });
             transport.responseSchemaPath = schemaFile;

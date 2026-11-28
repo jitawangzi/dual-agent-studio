@@ -1,114 +1,172 @@
-# 🚀 Dual-Agent Studio (双 Agent 研发协同与审查驾驶舱)
+# 🚀 Dual-Agent Studio — 跨模型多 Agent 协同工作台
 
-> **Dual-Agent Studio 2.9：审核闭环总览、统一待办与人工验收。**
-> Windows / PowerShell 7 / Node.js 18+；后端只使用 Node.js 内置库，无需安装 npm 运行时依赖。Agent CLI 与登录需要预先准备。
-
-**新版使用方式见 [2.0 工作流说明](docs/workflows-v2.md)。**
-**2.2 新增操作和边界见 [审核准备与人工分诊](docs/version-2.2.md)。**
-**2.3 新增操作和边界见 [独立验证发现与分诊筛选](docs/version-2.3.md)。**
-**2.4 新增操作和边界见 [跨次问题跟踪与复查](docs/version-2.4.md)。**
-**2.5 新增操作和边界见 [团队讨论与人工决策](docs/version-2.5.md)。**
-**2.7 新增操作和边界见 [审核证据与覆盖范围](docs/version-2.7.md)。**
-**2.8 新增操作和边界见 [审核分工与缺口补审](docs/version-2.8.md)。**
-**2.9 新增操作和边界见 [审核闭环总览与人工验收](docs/version-2.9.md)。**
-**后续 2.10–2.14 的路线图、实施计划与其他模型接手提示词见 [开发交接入口](docs/handoff/README.md)。**
-**2.6 新增操作和边界见 [草稿恢复、局部重试与版本对比](docs/version-2.6.md)。**
-
-工作流故障分类、Codex 降级诊断及有界 AGY 同会话输出纠正见 [故障与恢复契约](docs/failure-recovery.md)。
-
-- **需求讨论**：配置 2–6 位成员的角色、引擎、模型、思考强度及提示词；先调查工程，再独立提案与交叉质询。人工逐项取舍、编辑验收条件和答复问题，预览并批准后实施。
-- **方案验收**：批准版本绑定源码和逐项验收条件。复核必须对每条条件提供结果与证据；业务条件不清时暂停决策。补充意见可生成新版讨论，继续运行时明确选择已批准版本。
-- **并行审核**：为 1–8 位审核员分别指定引擎、模型、思考强度与提示词，最多 4 位并发；报告保留来源，人工确认问题或采纳建议后勾选修复。
-- **审核准备**：检查 CLI 安装及必要参数，按需执行真实模型连通测试；团队配置可保存为全局或项目模板。
-- **人工分诊**：记录复现依据、业务待确认、误报或暂缓；历史随证据保留，证据变化后重新判断。
-- **独立验证发现**：单独配置验证模型与强度，检查源码证据，可执行你明确提供的复现命令；保留验证步骤、实际输出与局限，再由你分诊。
-- **发现筛选**：按关键词、类别、严重程度、分诊及验证状态缩小范围，避免遗漏或误选。
-- **项目问题台账**：关联历次审核和修复证据，保留重复发现、关闭后再次出现及人工判断历史；漏报不会自动关闭问题。
-- **定向复查与进展**：审核导入的修复先逐项验证旧问题，再整体回归；无进展、争议或测试自愈耗尽时等待人工决策。
-- **审查修复**：先审查现有工程，再修复、测试和独立复核；跨轮 Bug 台账防止漏报误关。
-- **运行恢复**：运行历史、原始证据、阶段检查点持久化；失败、停止或中断后须显式继续，按未完成阶段恢复，详见 [超时与继续运行](docs/timeout-continuation.md)。
-- **自动源码材料**：运行复核前持久化实际源码、行号、哈希和测试绑定；材料不足时暂停并列出缺口，详见 [自动复核材料](docs/review-materials.md)。
-- **验收约束**：默认连续两轮无新增问题、全部旧 Bug 复核关闭、测试通过才能完成。
-
-网页使用新版 `/api/runs` 和 `/api/audits`。下方旧版 CLI 示例与 `/api/start` 保留兼容，仍使用原 Mailbox 流程。
-执行全部测试请运行 `npm test`，或 `pwsh -NoProfile -File ./scripts/run-all-tests.ps1`。
+> **不绑定单一厂商或模型**，复用你本机已登录的 CLI 工具（Claude Code、Codex CLI、GitHub Copilot、Antigravity 等），通过确定性状态机驱动 **多模型方案讨论 → 并发只读审核 → 无人值守「实现 ↔ 测试 ↔ 审核 ↔ 修复」闭环**。
+>
+> **运行环境**：Windows 10/11 · Node.js 18+ · PowerShell 7+（**零外部 npm 运行时依赖**）
 
 ---
 
-## 一、核心特性
+## 一、核心理念与适用场景
 
-- 🎯 **跨项目通用（Workspace-Agnostic）**：可指向任何本地代码仓库（如 `D:\project\agent-sop`、`D:\svn\server_new` 等），零侵入。
-- 🤖 **多引擎与模型深度调优**：
-  - **Dev Agent**：Claude Code CLI、GitHub Copilot CLI、Aider、Antigravity；支持自由指定模型与思考深度（Reasoning Effort / Thinking Tokens）。
-  - **Reviewer Agent**：GitHub Copilot CLI（支持 Session Resume `9fa43261...`、`gpt-5.4`、`claude-3.7-sonnet`、`o3-mini`）、Claude 等。
-- 📊 **可视化多轮流转时间轴（Round Timeline）**：直观展示每一轮 Dev 提交、自动化测试状态、Reviewer 审查判定（APPROVED / REJECTED）、缺陷清单与下轮自愈指令。
-- 🔍 **实时 Git 变更查看器（Diff Viewer）**：无需跳出浏览器即可查看未提交变更与文件增删高亮。
-- 💻 **实时日志流（Live SSE Logs）**：双 Agent 与测试门禁的实时终端控制台输出。
-- 📦 **自动提交（Auto Commit）**：审查通过（APPROVED）后自动创建 Git Commit。
+如果你日常已经在跨模型/跨 Agent 开发，Dual-Agent Studio 的定位是你的**外挂多脑智囊团 + 自动质检车间**：
+
+```text
+[1. 多模型方案讨论] ──(仅此处你参与拍板)──▶ [2. 无人值守闭环]
+     可独立使用                            实现 → 测试门禁 → 独立复审 → 自动修复 → 复审…
+                                            ▲
+[3. 并发多模型审核] ──(高危问题一键送入)─────┘
+  可独立使用（默认扫当前 Git 改动）
+```
+
+- **避免单模型视野盲区**：同模型自审容易出现共同盲区与迎合偏差；跨模型并发审核能抓出更多逻辑、边界、并发与架构问题。
+- **跨订阅灵活混搭**：用 A 厂商模型写代码、B 厂商模型审代码、多模型并发讨论或交叉挑刺，充分利用不同模型的优势与额度。
+- **确定性闭环**：由引擎代码强制执行测试门禁、源码防漂移校验、Bug 台账跟踪与严重度退出门槛，而不是靠 Prompt 祈祷模型自觉。
+- **三端一致复用**：**网页极简工作台**、**命令行 CLI**、**MCP Server** 共用同一套「团队预设」，在网页或日常主 Agent 对话里随时拉起。
 
 ---
 
 ## 二、快速启动
 
-### 方式 1：双击 Windows 批处理（推荐）
-直接双击运行工程根目录下的：
-```cmd
-start.bat
-```
-系统将自动启动轻量后端并在默认浏览器中打开驾驶舱：`http://localhost:3700`。
+### 1. 启动与重启服务
+- **方式 A（推荐）**：直接双击根目录的 `start.bat`（自动启动后端并打开 `http://localhost:3700`）；需要重启时可运行 `restart.bat` / `restart.ps1`。
+- **方式 B（终端启动）**：
+  ```powershell
+  node server.js
+  # 或使用 PowerShell 启动脚本：
+  pwsh -NoProfile -File ./start.ps1
+  ```
 
-### 方式 2：PowerShell 启动
-```powershell
-pwsh -NoProfile -File ./start.ps1
-```
+> **代理提示**：`start.bat`、`start.ps1`、`restart.bat`、`restart.ps1` 在未设置代理环境变量时，会默认注入 `http://127.0.0.1:10809`。如果你本机不使用该代理端口，请直接用 `node server.js` 启动，或提前按实际环境设置 `http_proxy` / `https_proxy`。
 
-### 方式 3：纯 CLI 无人值守模式
-如果你只需要在后台或者脚本中运行，也可以直接调用底层引擎：
-```powershell
-pwsh -NoProfile -File ./engine/orchestrator.ps1 `
-    -WorkspaceRoot "D:\project\agent-sop" `
-    -TaskPrompt "优化两阶段事务协调器" `
-    -DevProvider "claude" `
-    -DevModel "claude-3-7-sonnet-20250219" `
-    -DevReasoningEffort "high" `
-    -ReviewProvider "copilot" `
-    -ReviewModel "gpt-5.4" `
-    -ReviewReasoningEffort "high" `
-    -CopilotSessionId "9fa43261-d96c-430b-ac43-20e3035ec1bf" `
-    -VerifyCommand "pwsh -NoProfile -File ./scripts/run-all-tests.ps1" `
-    -MaxRounds 4 `
-    -AutoCommit
-```
+### 2. 前置条件
+- 本机已安装并登录你打算使用的 CLI（如 `claude`、`codex`、`copilot`、`agy` 等）。
+- 如果只想先体验流程、不消耗任何模型额度，直接选用内置的 **「Mock 本地流程验证（零额度）」** 预设即可。
 
 ---
 
-## 三、工程结构
+## 三、网页端使用指南（默认「✨ 极简工作台」）
 
-```text
-D:\project\dual-agent-studio\
-├── start.bat                   # 一键启动批处理 (自动打开浏览器)
-├── start.ps1                   # PowerShell 启动脚本
-├── server.js                   # 纯原生零依赖 Node.js HTTP + SSE 本地服务
-├── package.json                # 项目元数据
-├── README.md                   # 本说明文档
-├── engine\
-│   └── orchestrator.ps1        # 通用双 Agent 调度编排引擎
-├── public\
-│   ├── index.html              # 现代深色驾驶舱前端界面
-│   ├── app.js                  # 响应式前端状态机、SSE 监听器、Diff 渲染器
-│   └── style.css               # 样式表与语法高亮
-└── tests\
-    └── orchestrator.tests.ps1  # 自动化测试套件
-```
+打开 `http://localhost:3700` 默认进入 **极简工作台**，顶栏支持：
+- **视图切换**：`✨ 极简工作台`（日常 90% 场景，零填表干扰） / `🔧 专家驾驶舱`（展开 7 个专业标签：时间轴、分项讨论、审核报告、争议决策、项目台账、Diff、实时日志）。
+- **界面主题切换**：`🌙 深邃暗夜`、`☀️ 极简纯白`、`📄 暖纸护眼`、`🌤️ 清新晴蓝`（自动记忆）。
+- **🎛️ 团队预设**：一次配好你的 Dev、Reviewer、讨论成员、并发审核团及阻断门槛，三处场景与 CLI/MCP 自动共享。
+
+### 场景 1：💬 多模型方案讨论（仅此阶段你参与拍板）
+1. 顶部选好 **目标项目** 与 **团队预设**，切换到 **「💬 1. 多模型方案讨论」**。
+2. 输入你的想法或架构难题，点击 **「发起多模型讨论」**。
+3. 系统自动完成：`源码调查 → 独立提案 → 交叉质询 → 收敛成 1 份推荐方案`，并过滤出 0–3 个真正需要你拍板的业务问题。
+4. 审阅推荐结论后，写一句可选备注，三选一：
+   - **🚀 一键采纳并启动无人闭环**：锁定方案后立即进入后台全自动实现-审核-修复；
+   - **✅ 仅锁定方案**：复制 Markdown 方案带回你的日常开发流自己写；
+   - **💬 按备注再讨论一轮**：带着你的约束重新推演。
+
+### 场景 2：👥 并发多模型审核（随时给刚写完的代码体检）
+1. 切换到 **「👥 2. 并发多模型审核」**，默认选中 **「🎯 仅审当前 Git 改动」**（也可切为「审整个工程」或「自定义范围」）。
+2. 可选填一句重点关注项，点击 **「并发启动多模型审核」**。
+3. 多个异构模型并行只读检查，结果自动去重并按 `🔴 高危 (CRITICAL/HIGH)`、`🟡 中危 (MEDIUM)`、`⚪ 低危/建议`、`❓ 业务问题` 分层呈现。
+4. 确认问题后，点击 **「🔧 一键自动修复高危问题并复审」**（或全部中高危），直接扔进无人修复闭环，无需手工逐条填分诊表。
+
+### 场景 3：🚀 无人值守闭环（实现 ↔ 测试 ↔ 审核 ↔ 修复）
+1. 切换到 **「🚀 3. 无人值守闭环」**，粘贴明确需求或已定方案。
+2. 检查底部轻量参数：
+   - **阻断门槛**：推荐 **仅阻断 `CRITICAL / HIGH`**（`LOW` 级建议记入报告但不阻塞通过，避免无休止拉锯）；也可选择阻断中高危或全部阻断。
+   - **测试命令**：自动探测仓库测试命令（支持 `npm test`、`pytest`、`mvn test`、`.\gradlew test`、`go test`、`cargo test` 等），可手动修改；若仓库暂无测试框架，可勾选 **「无测试命令时跳过测试门禁」**。
+3. 点击 **「🚀 启动无人值守闭环」** 即可离开，系统自动跑完多轮修复与复审，仅在遇到业务歧义、连续无进展或达到轮次上限时暂停等你一句指示。
 
 ---
 
-## 四、自动化测试
+## 四、团队预设配置说明
 
-AGY 新运行默认在 15 分钟没有**可观察进展**时失败；启动宽限 2 分钟，收到原生终态后等待退出/管道结束最多 15 秒。原有调用截止时间和预算仍有效。驾驶舱显示最近有效活动、静默时长、已知等待边界和恢复记录；原生流无法证明的工具/模型/子代理状态显示“未知”，历史记录不补造遥测。
+内置 4 套开箱即用的预设（点击右上角 **🎛️ 团队预设** 可查看、克隆、自定义或设为 `★ 默认`）：
 
-只读审查满足来源、门禁、身份、预算与旧进程清理校验时，默认可自动整轮重审最多两次；失败记录保留，不重跑开发或未变化的通过测试。检查点只确认已验证的摘要回执，最终源码审核要求不变。可通过创建运行 API 的 `reviewLiveness` 参数配置阈值或关闭自动恢复。服务重启中的不确定恢复会保留现场并进入待处理状态。详细限制见 [失败恢复契约](docs/failure-recovery.md#agy-observable-activity-and-bounded-idle-recovery)。
+| 预设 ID | 名称 | 适用场景 |
+| :--- | :--- | :--- |
+| `heterogeneous-default` | **跨模型标准闭环（推荐）** | Claude 编码 + Codex 复审；2 角色讨论自动收敛；3 模型并发审；仅阻断 `CRITICAL/HIGH` |
+| `strict-multi-review` | **深度严格闭环（含 AGY 整包审核）** | 3 模型深度讨论 + Antigravity 整包变更单次审核；阻断 `CRITICAL/HIGH/MEDIUM` |
+| `fast-autopilot` | **轻量快速闭环** | 中档思考强度速度优先；允许无测试命令跳过门禁 |
+| `mock-demo` | **Mock 本地流程验证（零额度）** | 全程本地仿真，零额度体验完整流程 |
+
+---
+
+## 五、CLI 命令行用法（适合脚本与终端日常流）
+
+确保本地服务正在运行（默认 `http://127.0.0.1:3700`，可通过环境变量 `STUDIO_URL` 修改）：
 
 ```powershell
-pwsh -NoProfile -File ./tests/orchestrator.tests.ps1
+# 查看所有团队预设（★ 表示当前默认预设）
+node bin/studio-cli.js profiles
+
+# 1. 多模型讨论并等待收敛结论（--no-synth 可关闭自动收敛，--feature 可指定特性名）
+node bin/studio-cli.js discuss "为导出接口增加流式分页和并发限制" --workspace D:\your-repo --wait
+
+# 拍板并直接拉起无人闭环（支持 --workspace / --verify / --no-test）
+node bin/studio-cli.js approve <discussionId> --note "采纳推荐方案，保持接口兼容" --launch --wait
+
+# 2. 对当前 Git 改动发起并发多模型审核（--full 审全工程，--scope 指定路径，--prompt 补充重点）
+node bin/studio-cli.js review --workspace D:\your-repo --diff --wait
+
+# 将高危发现一键送入自动修复-复审闭环（支持 --verify / --no-test）
+node bin/studio-cli.js repair <auditId> --severities CRITICAL,HIGH --wait
+
+# 3. 直接发起无人值守 实现-测试-审核-修复 闭环
+node bin/studio-cli.js loop "修复并发写入时的临时文件残留问题" --workspace D:\your-repo --blocking CRITICAL,HIGH --wait
+
+# 查看状态 / 中止当前运行
+node bin/studio-cli.js status [id] --kind run|audit|planning
+node bin/studio-cli.js stop
 ```
+
+> 全局及常用可选参数：`--url <baseUrl>`（覆盖 `STUDIO_URL`）、`--profile <id>`（默认使用预设中心的 `★ 默认预设`）、`--feature "<名称>"`、`--verify "<测试命令>"`、`--no-test`、`--no-synth`、`--json`。
+
+---
+
+## 六、MCP Server 接入（让你的主 Agent 直接调用）
+
+如果你习惯在 **Antigravity、Claude Code、Codex 或 Cursor** 里用对话驱动一切，可以把 Studio 注册为本地 Stdio MCP Server，直接在聊天中让主 Agent 帮你拉起跨模型讨论、并发审核或无人修复闭环：
+
+> **前置要求**：`studio-mcp.js` 通过 `STUDIO_URL` 调用本地 Studio HTTP 服务，使用前请确保 `node server.js`（或 `start.bat`）已处于运行状态，并将下方 `<仓库绝对路径>` 替换为你本机克隆路径。
+
+```json
+{
+  "mcpServers": {
+    "dual-agent-studio": {
+      "command": "node",
+      "args": ["<仓库绝对路径>/bin/studio-mcp.js"],
+      "env": {
+        "STUDIO_URL": "http://127.0.0.1:3700"
+      }
+    }
+  }
+}
+```
+
+暴露的 8 个工具：
+- `studio_list_profiles`：查看团队预设
+- `studio_discuss`：发起多模型方案讨论并自动收敛
+- `studio_approve_plan`：一键批准方案（可选 `autoLaunch: true` 直接启动闭环）
+- `studio_parallel_review`：并发多模型只读审核（默认 `scopeMode: "git-diff"`）
+- `studio_quick_repair`：将审核高危/中危发现一键送入无人修复-复审闭环
+- `studio_start_loop`：直接启动无人值守开发-测试-审核-修复闭环
+- `studio_get_status`：查询全局状态或指定任务的精简摘要
+- `studio_stop`：中止当前活动任务
+
+---
+
+## 七、运行测试与真浏览器验收
+
+```powershell
+# 运行全量单元测试、集成测试与 PowerShell 测试
+npm test
+
+# 运行真浏览器端到端验收（复用本机 Chrome + playwright-core）
+npm run acceptance
+
+# 运行活跃度监控专项验收（需要 Node.js 22+ 内置 WebSocket）
+npm run acceptance:liveness
+```
+
+> 浏览器验收如需首次准备 `playwright-core`（跳过浏览器内核下载，不污染仓库依赖）：
+> ```powershell
+> $env:PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD="1"
+> npm install -g playwright-core
+> ```

@@ -36,6 +36,25 @@ function challenge(answer,expected){
         seen.add(r.proposalId);return {proposalId:r.proposalId,position:r.position,reason:text(r.reason)};
     });return {reviews,questions:list(data.questions).map(text)};
 }
+function synthesis(answer,allProposalIds){
+    const data=parseObject(answer);
+    const idSet=new Set(allProposalIds);
+    const recommendedProposalIds=list(data.recommendedProposalIds,1,30).map(id=>{
+        const clean=text(id);if(!idSet.has(clean))throw new Error('INVALID_SYNTHESIS_PROPOSAL_ID');return clean;
+    });
+    const recSet=new Set(recommendedProposalIds);
+    const deferredProposalIds=list(data.deferredProposalIds||[],0,30).map(id=>{
+        const clean=text(id);if(!idSet.has(clean)||recSet.has(clean))throw new Error('INVALID_SYNTHESIS_PROPOSAL_ID');return clean;
+    });
+    return {
+        recommendedSummary:text(data.recommendedSummary),
+        recommendedProposalIds:[...recSet],
+        deferredProposalIds:[...new Set(deferredProposalIds)],
+        tradeoffs:list(data.tradeoffs||[],0,10).map(text),
+        blockingQuestions:list(data.blockingQuestions||[],0,10).map(text),
+        unifiedPlan:text(data.unifiedPlan)
+    };
+}
 function compileDecision(record,input){
     if(record.status!=='READY')throw new Error('PLANNING_NOT_READY');
     if(input.version!==record.version)throw new Error('PLANNING_VERSION_CONFLICT');
@@ -87,6 +106,7 @@ class PlanningWorkflow{
         for(const old of this.store.list('discussions',record.workspaceRoot))liveCalls(old);
         if(!record.investigation)for(const m of record.members){delete m.proposal;delete m.challenge;}
         if(record.members.some(m=>!m.proposal))for(const m of record.members)delete m.challenge;
+        if(record.members.some(m=>!m.challenge))delete record.synthesis;
         record.version++;record.error='';record.questions=[];record.retryCount=(record.retryCount||0)+1;
         return this.launch(record);
     }
@@ -102,6 +122,7 @@ class PlanningWorkflow{
         if(config.parentId){parent=this.store.read('discussions',config.parentId);if(parent.workspaceKey!==workspaceKey(workspaceRoot))throw new Error('PLANNING_WORKSPACE_MISMATCH');text(config.feedback);}
         const record={id:crypto.randomUUID(),version:1,schemaVersion:'2.6',workspaceRoot,workspaceKey:workspaceKey(workspaceRoot),
             feature:text(config.feature||'需求优化方案'),idea:text(config.idea),scope:text(config.scope||'自有源码、测试和配置'),members,
+            synthesize:config.synthesize===true,
             timeoutSeconds,parentId:parent?.id||null,feedback:parent?text(config.feedback):'',parentContext:parent?{idea:parent.idea,decisions:parent.decision,proposals:parent.members.flatMap(m=>m.proposal?.proposals||[])}:null,
             status:'CREATED',phase:'INVESTIGATE',createdAt:now(),calls:[],questions:[],snapshot:null,error:''};
         ensureBudget(record, config.budget);
@@ -165,7 +186,10 @@ ${instructions}`;
                 accept:async answer=>{
                     await this.check(record,signal);
                     call.validating=true;
-                    return role==='plan-investigate'?investigation(answer,record.workspaceRoot):role==='plan-propose'?proposals(answer,member):challenge(answer,record.members.flatMap(m=>m.proposal.proposals).filter(p=>p.memberId!==member.id).map(p=>p.id));
+                    if(role==='plan-investigate')return investigation(answer,record.workspaceRoot);
+                    if(role==='plan-propose')return proposals(answer,member);
+                    if(role==='plan-synthesize')return synthesis(answer,record.members.flatMap(m=>m.proposal.proposals).map(p=>p.id));
+                    return challenge(answer,record.members.flatMap(m=>m.proposal.proposals).filter(p=>p.memberId!==member.id).map(p=>p.id));
                 }
             });
             call.status='COMPLETED';delete call.validating;return result;
@@ -189,7 +213,17 @@ ${instructions}`;
             record.phase='CHALLENGE';this.save(record);const all=record.members.flatMap(m=>m.proposal.proposals);
             await this.pool(record,async member=>{if(member.challenge)return;const others=all.filter(p=>p.memberId!==member.id);member.challenge=await this.call(record,member,'plan-challenge',
                 `Investigation: ${JSON.stringify(record.investigation)}\nOther proposals: ${JSON.stringify(others)}\nReview EVERY listed proposal independently. Return ONLY JSON {"reviews":[{"proposalId":"exact provided ID","position":"SUPPORT|CONCERN|NEEDS_INFO","reason":"specific evidence, tradeoff or unresolved assumption"}],"questions":["questions for the human"]}. Support is not approval; preserve disagreements.`,signal);this.save(record);},signal);
-            record.questions=[...new Set([...record.investigation.questions,...record.members.flatMap(m=>[...m.proposal.questions,...m.challenge.questions])])].map((question,i)=>({id:`Q-${i+1}`,question}));
+            const rawQuestions=[...new Set([...record.investigation.questions,...record.members.flatMap(m=>[...m.proposal.questions,...m.challenge.questions])])];
+            if(record.synthesize&&!record.synthesis){
+                record.phase='SYNTHESIZE';this.save(record);
+                const challenges=record.members.map(m=>({member:m.name,reviews:m.challenge?.reviews||[],questions:m.challenge?.questions||[]}));
+                record.synthesis=await this.call(record,record.members[0],'plan-synthesize',
+                    `You are the Discussion Synthesizer. Converge the multi-agent proposals and cross-challenges into ONE clear, actionable recommended plan for the human decision-maker.\nInvestigation: ${JSON.stringify(record.investigation)}\nAll proposals: ${JSON.stringify(all)}\nCross-challenges: ${JSON.stringify(challenges)}\nOpen questions: ${JSON.stringify(rawQuestions)}\nReturn ONLY JSON {"recommendedSummary":"concise Chinese executive summary of the converged recommendation","recommendedProposalIds":["P-1-1"],"deferredProposalIds":["P-2-1"],"tradeoffs":["key tradeoff 1"],"blockingQuestions":["ONLY truly unresolvable business decisions requiring human input, 0 to 3 items"],"unifiedPlan":"Complete, concrete Markdown implementation plan ready for autonomous execution"}. Every ID in recommendedProposalIds and deferredProposalIds must come from the provided proposals; do not overlap.`,signal);
+                this.save(record);
+            }
+            const displayQuestions=record.synthesis?record.synthesis.blockingQuestions:rawQuestions;
+            record.allQuestions=rawQuestions.map((question,i)=>({id:`Q-${i+1}`,question}));
+            record.questions=displayQuestions.map((question,i)=>({id:`Q-${i+1}`,question}));
             await this.check(record,signal);record.status='READY';record.phase='HUMAN_DECISION';
         }catch(error){
             if(error.code==='BUDGET_EXHAUSTED'||/BUDGET_EXHAUSTED/.test(error.message)){
@@ -223,6 +257,48 @@ ${instructions}`;
             finally{this.active?.lease?.release?.();this.active=null;}
         })();return this.active.promise;
     }
+    async quickApprove(id,input={}){
+        if(this.active)throw new Error('WORKFLOW_BUSY');
+        const record=this.store.read('discussions',id);liveCalls(record);
+        if(record.status!=='READY')throw new Error('PLANNING_NOT_READY');
+        const wsRoot=input.workspaceRoot||record.workspaceRoot;
+        if(workspaceKey(wsRoot)!==record.workspaceKey)throw new Error('PLANNING_WORKSPACE_MISMATCH');
+        if(input.version!==undefined&&input.version!==record.version)throw new Error('PLANNING_VERSION_CONFLICT');
+        const all=record.members.flatMap(m=>m.proposal?.proposals||[]);
+        if(!all.length)throw new Error('PLAN_REQUIRES_SELECTED_PROPOSAL');
+        const adoptSet=new Set(Array.isArray(input.adoptProposalIds)&&input.adoptProposalIds.length
+            ?input.adoptProposalIds
+            :(record.synthesis?.recommendedProposalIds?.length?record.synthesis.recommendedProposalIds:all.map(p=>p.id)));
+        const humanNote=typeof input.note==='string'&&input.note.trim()?input.note.trim():'采纳讨论推荐方案并直接进入自动闭环';
+        const selections=all.map(p=>({
+            proposalId:p.id,
+            decision:adoptSet.has(p.id)?'ADOPT':'DEFER',
+            reason:adoptSet.has(p.id)?humanNote:'暂缓：未入选本次推荐收敛方案',
+            acceptance:adoptSet.has(p.id)?p.acceptance.map(c=>({...c})):[]
+        }));
+        const answerMap=new Map();
+        if(Array.isArray(input.answers)){for(const a of input.answers)if(a?.questionId&&typeof a.answer==='string'&&a.answer.trim())answerMap.set(a.questionId,a.answer.trim());}
+        else if(input.answers&&typeof input.answers==='object'){for(const [k,v] of Object.entries(input.answers))if(typeof v==='string'&&v.trim())answerMap.set(k,v.trim());}
+        const answers=(record.questions||[]).map(q=>({questionId:q.id,answer:answerMap.get(q.id)||humanNote}));
+        const decision=compileDecision(record,{workspaceRoot:wsRoot,version:record.version,selections,answers});
+        const finalPlan=record.synthesis?.unifiedPlan
+            ?`${record.synthesis.unifiedPlan}\n\n---\n\n## 人工确认备注\n${humanNote}\n\n${decision.finalPlan}`
+            :decision.finalPlan;
+        const enrichedDecision={...decision,finalPlan,quickApproved:true,note:humanNote};
+        const lease=this.store?.guard?this.store.guard.acquire({kind:'planning',id:record.id,workspaceKey:record.workspaceKey}):null;
+        const controller=new AbortController();this.active={id,controller,promise:null,lease};
+        this.active.promise=(async()=>{
+            try{
+                if(lease)await lease;
+                await this.check(record,controller.signal);
+                let plan=this.store.createPlan(record.workspaceRoot,{planningId:record.id,feature:record.feature,scope:record.scope,sourceSnapshot:record.snapshot,requirements:enrichedDecision.requirements,
+                    selections:enrichedDecision.selections,answers:enrichedDecision.answers,finalPlan:enrichedDecision.finalPlan,investigation:record.investigation,synthesis:record.synthesis||null});
+                plan=this.store.approvePlan(plan.id,{workspaceRoot:record.workspaceRoot,version:plan.version,text:plan.finalPlan});
+                record.planId=plan.id;record.decision=enrichedDecision;record.status='APPROVED';record.version++;this.save(record);return plan;
+            }catch(error){if(error.message==='PLANNING_SOURCE_CHANGED'){record.status='INVALIDATED';record.error=error.message;this.save(record);}throw error;}
+            finally{this.active?.lease?.release?.();this.active=null;}
+        })();return this.active.promise;
+    }
     async stop(){const active=this.active;if(active){active.controller.abort();await active.promise.catch(()=>{});active.lease?.release?.();}}
 }
-module.exports={PlanningWorkflow,compileDecision,investigation,proposals,challenge};
+module.exports={PlanningWorkflow,compileDecision,investigation,proposals,challenge,synthesis};

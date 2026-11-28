@@ -4,6 +4,10 @@
       "gemini",
       "custom"
     ],
+    "agy1": [
+      "gemini",
+      "custom"
+    ],
     "claude": [
       "claude",
       "custom"
@@ -1109,8 +1113,86 @@
   "engineModels": {
     "antigravity": [
       {
+        "id": "gemini-4-neon-high",
+        "name": "Gemini 4 Neon (High)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-neon-xhigh",
+        "name": "Gemini 4 Neon (XHigh)",
+        "defaultEffort": "xhigh",
+        "efforts": [
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-neon-medium",
+        "name": "Gemini 4 Neon (Medium)",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-neon-low",
+        "name": "Gemini 4 Neon (Low)",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-carbon-medium",
+        "name": "Gemini 4 Carbon (Medium)",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-carbon-high",
+        "name": "Gemini 4 Carbon (High)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-carbon-low",
+        "name": "Gemini 4 Carbon (Low)",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          }
+        ]
+      },
+      {
         "id": "gemini-4-argon-medium",
-        "name": "Gemini 4 Argon (medium)",
+        "name": "Gemini 4 Argon (Medium)",
+        "defaultEffort": "medium",
         "efforts": [
           {
             "value": "medium",
@@ -1120,7 +1202,8 @@
       },
       {
         "id": "gemini-4-argon-high",
-        "name": "Gemini 4 Argon (high)",
+        "name": "Gemini 4 Argon (High)",
+        "defaultEffort": "high",
         "efforts": [
           {
             "value": "high",
@@ -1130,7 +1213,8 @@
       },
       {
         "id": "gemini-4-argon-low",
-        "name": "Gemini 4 Argon (low)",
+        "name": "Gemini 4 Argon (Low)",
+        "defaultEffort": "low",
         "efforts": [
           {
             "value": "low",
@@ -1139,8 +1223,134 @@
         ]
       },
       {
+        "id": "gemini-4-hydrogen-high",
+        "name": "Gemini 4 Hydrogen (High)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-hydrogen-xhigh",
+        "name": "Gemini 4 Hydrogen (XHigh)",
+        "defaultEffort": "xhigh",
+        "efforts": [
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-hydrogen-medium",
+        "name": "Gemini 4 Hydrogen (Medium)",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-hydrogen-low",
+        "name": "Gemini 4 Hydrogen (Low)",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          }
+        ]
+      },
+      {
+        "id": "gemini-pro-orchestrator-neon",
+        "name": "Orchestrator (Neon)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          }
+        ]
+      },
+      {
+        "id": "gemini-pro-orchestrator",
+        "name": "Orchestrator (Carbon)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          }
+        ]
+      },
+      {
+        "id": "gemini-pro-orchestrator-argon",
+        "name": "Orchestrator (Argon)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          }
+        ]
+      },
+      {
         "id": "gemini-3.8-flash-high",
-        "name": "Gemini 3.8 Flash (high)",
+        "name": "Gemini 3.8 Flash (High)",
+        "defaultEffort": "high",
         "efforts": [
           {
             "value": "high",
@@ -1150,7 +1360,8 @@
       },
       {
         "id": "gemini-3.8-flash-medium",
-        "name": "Gemini 3.8 Flash (medium)",
+        "name": "Gemini 3.8 Flash (Medium)",
+        "defaultEffort": "medium",
         "efforts": [
           {
             "value": "medium",
@@ -1160,7 +1371,8 @@
       },
       {
         "id": "gemini-3.8-flash-low",
-        "name": "Gemini 3.8 Flash (low)",
+        "name": "Gemini 3.8 Flash (Low)",
+        "defaultEffort": "low",
         "efforts": [
           {
             "value": "low",
@@ -1170,7 +1382,8 @@
       },
       {
         "id": "claude-opus-5-5-low",
-        "name": "Claude Opus 5.5 (low)",
+        "name": "Claude Opus 5.5 (Low)",
+        "defaultEffort": "low",
         "efforts": [
           {
             "value": "low",
@@ -1180,7 +1393,8 @@
       },
       {
         "id": "claude-opus-5-5-medium",
-        "name": "Claude Opus 5.5 (medium)",
+        "name": "Claude Opus 5.5 (Medium)",
+        "defaultEffort": "medium",
         "efforts": [
           {
             "value": "medium",
@@ -1190,7 +1404,8 @@
       },
       {
         "id": "claude-opus-5-5-high",
-        "name": "Claude Opus 5.5 (high)",
+        "name": "Claude Opus 5.5 (High)",
+        "defaultEffort": "high",
         "efforts": [
           {
             "value": "high",
@@ -1200,7 +1415,8 @@
       },
       {
         "id": "claude-sonnet-5-5-low",
-        "name": "Claude Sonnet 5.5 (low)",
+        "name": "Claude Sonnet 5.5 (Low)",
+        "defaultEffort": "low",
         "efforts": [
           {
             "value": "low",
@@ -1210,7 +1426,8 @@
       },
       {
         "id": "claude-sonnet-5-5-medium",
-        "name": "Claude Sonnet 5.5 (medium)",
+        "name": "Claude Sonnet 5.5 (Medium)",
+        "defaultEffort": "medium",
         "efforts": [
           {
             "value": "medium",
@@ -1220,7 +1437,8 @@
       },
       {
         "id": "claude-sonnet-5-5-high",
-        "name": "Claude Sonnet 5.5 (high)",
+        "name": "Claude Sonnet 5.5 (High)",
+        "defaultEffort": "high",
         "efforts": [
           {
             "value": "high",
@@ -1230,7 +1448,8 @@
       },
       {
         "id": "gpt-oss-120b-medium",
-        "name": "GPT-OSS 120B (medium)",
+        "name": "GPT-OSS 120B (Medium)",
+        "defaultEffort": "medium",
         "efforts": [
           {
             "value": "medium",
@@ -1238,6 +1457,3324 @@
           }
         ]
       }
+    ],
+    "agy1": [
+      {
+        "id": "gemini-4-neon-high",
+        "name": "Gemini 4 Neon (High)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-neon-xhigh",
+        "name": "Gemini 4 Neon (XHigh)",
+        "defaultEffort": "xhigh",
+        "efforts": [
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-neon-medium",
+        "name": "Gemini 4 Neon (Medium)",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-neon-low",
+        "name": "Gemini 4 Neon (Low)",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-carbon-medium",
+        "name": "Gemini 4 Carbon (Medium)",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-carbon-high",
+        "name": "Gemini 4 Carbon (High)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-carbon-low",
+        "name": "Gemini 4 Carbon (Low)",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-argon-medium",
+        "name": "Gemini 4 Argon (Medium)",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-argon-high",
+        "name": "Gemini 4 Argon (High)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-argon-low",
+        "name": "Gemini 4 Argon (Low)",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-hydrogen-high",
+        "name": "Gemini 4 Hydrogen (High)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-hydrogen-xhigh",
+        "name": "Gemini 4 Hydrogen (XHigh)",
+        "defaultEffort": "xhigh",
+        "efforts": [
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-hydrogen-medium",
+        "name": "Gemini 4 Hydrogen (Medium)",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-hydrogen-low",
+        "name": "Gemini 4 Hydrogen (Low)",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          }
+        ]
+      },
+      {
+        "id": "gemini-pro-orchestrator-neon",
+        "name": "Orchestrator (Neon)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          }
+        ]
+      },
+      {
+        "id": "gemini-pro-orchestrator",
+        "name": "Orchestrator (Carbon)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          }
+        ]
+      },
+      {
+        "id": "gemini-pro-orchestrator-argon",
+        "name": "Orchestrator (Argon)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          }
+        ]
+      },
+      {
+        "id": "gemini-3.8-flash-high",
+        "name": "Gemini 3.8 Flash (High)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          }
+        ]
+      },
+      {
+        "id": "gemini-3.8-flash-medium",
+        "name": "Gemini 3.8 Flash (Medium)",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      },
+      {
+        "id": "gemini-3.8-flash-low",
+        "name": "Gemini 3.8 Flash (Low)",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          }
+        ]
+      },
+      {
+        "id": "claude-opus-5-5-low",
+        "name": "Claude Opus 5.5 (Low)",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          }
+        ]
+      },
+      {
+        "id": "claude-opus-5-5-medium",
+        "name": "Claude Opus 5.5 (Medium)",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      },
+      {
+        "id": "claude-opus-5-5-high",
+        "name": "Claude Opus 5.5 (High)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          }
+        ]
+      },
+      {
+        "id": "claude-sonnet-5-5-low",
+        "name": "Claude Sonnet 5.5 (Low)",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low"
+          }
+        ]
+      },
+      {
+        "id": "claude-sonnet-5-5-medium",
+        "name": "Claude Sonnet 5.5 (Medium)",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      },
+      {
+        "id": "claude-sonnet-5-5-high",
+        "name": "Claude Sonnet 5.5 (High)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          }
+        ]
+      },
+      {
+        "id": "gpt-oss-120b-medium",
+        "name": "GPT-OSS 120B (Medium)",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "value": "medium",
+            "label": "medium"
+          }
+        ]
+      }
+    ],
+    "codex": [
+      {
+        "id": "gpt-6-luna",
+        "name": "GPT-6-Luna",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low (Fast responses with lighter reasoning)"
+          },
+          {
+            "value": "medium",
+            "label": "medium (Balances speed and reasoning depth for everyday tasks)"
+          },
+          {
+            "value": "high",
+            "label": "high (Greater reasoning depth for complex problems)"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh (Extra high reasoning depth for complex problems)"
+          },
+          {
+            "value": "max",
+            "label": "max (Maximum reasoning depth for the hardest problems)"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.6-terra",
+        "name": "GPT-5.6-Terra",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low (Fast responses with lighter reasoning)"
+          },
+          {
+            "value": "medium",
+            "label": "medium (Balances speed and reasoning depth for everyday tasks)"
+          },
+          {
+            "value": "high",
+            "label": "high (Greater reasoning depth for complex problems)"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh (Extra high reasoning depth for complex problems)"
+          },
+          {
+            "value": "max",
+            "label": "max (Maximum reasoning depth for the hardest problems)"
+          },
+          {
+            "value": "ultra",
+            "label": "ultra (Maximum reasoning with automatic task delegation)"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.6-luna",
+        "name": "GPT-5.6-Luna",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "value": "low",
+            "label": "low (Fast responses with lighter reasoning)"
+          },
+          {
+            "value": "medium",
+            "label": "medium (Balances speed and reasoning depth for everyday tasks)"
+          },
+          {
+            "value": "high",
+            "label": "high (Greater reasoning depth for complex problems)"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh (Extra high reasoning depth for complex problems)"
+          },
+          {
+            "value": "max",
+            "label": "max (Maximum reasoning depth for the hardest problems)"
+          }
+        ]
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "name": "GPT-6.1-Sol",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          },
+          {
+            "id": "ultra",
+            "label": "Ultra (最高推理，可自动委派任务)",
+            "value": "ultra"
+          }
+        ]
+      },
+      {
+        "id": "gpt-6-astra",
+        "name": "GPT-6-Astra",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          },
+          {
+            "id": "ultra",
+            "label": "Ultra (最高推理，可自动委派任务)",
+            "value": "ultra"
+          }
+        ]
+      },
+      {
+        "id": "gpt-6-sol",
+        "name": "GPT-6-Sol",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          },
+          {
+            "id": "ultra",
+            "label": "Ultra (最高推理，可自动委派任务)",
+            "value": "ultra"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.6-sol",
+        "name": "GPT-5.6-Sol",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          },
+          {
+            "id": "ultra",
+            "label": "Ultra (最高推理，可自动委派任务)",
+            "value": "ultra"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.4",
+        "name": "GPT-5.4 (Copilot 核心旗舰推理模型) [历史预设]",
+        "effortType": "copilot_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "High (高强度推演)",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "X-High / Max (极致深度思考)",
+            "value": "xhigh"
+          },
+          {
+            "id": "medium",
+            "label": "Medium (均衡思考)",
+            "value": "medium"
+          },
+          {
+            "id": "low",
+            "label": "Low (轻度思考)",
+            "value": "low"
+          },
+          {
+            "id": "none",
+            "label": "None (直接输出)",
+            "value": "none"
+          }
+        ]
+      },
+      {
+        "id": "o3-mini",
+        "name": "OpenAI o3-mini (高速代码/数学专用推理) [历史预设]",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "High (高深度推理 - 严谨算法与边界推演)",
+            "value": "high"
+          },
+          {
+            "id": "medium",
+            "label": "Medium (中等深度 - 快速自愈迭代)",
+            "value": "medium"
+          },
+          {
+            "id": "low",
+            "label": "Low (快速浅层推理)",
+            "value": "low"
+          }
+        ]
+      },
+      {
+        "id": "o1",
+        "name": "OpenAI o1 (完整通用强推理旗舰) [历史预设]",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "High (完整推理链)",
+            "value": "high"
+          },
+          {
+            "id": "medium",
+            "label": "Medium (标准推理链)",
+            "value": "medium"
+          },
+          {
+            "id": "low",
+            "label": "Low (精简推理链)",
+            "value": "low"
+          }
+        ]
+      },
+      {
+        "id": "gpt-4o",
+        "name": "GPT-4o (Omni 全模态旗舰，非思考) [历史预设]",
+        "effortType": "none",
+        "defaultEffort": "none",
+        "efforts": [
+          {
+            "id": "none",
+            "label": "N/A (非思考模型，直接响应)",
+            "value": ""
+          }
+        ]
+      },
+      {
+        "id": "custom-reasoner",
+        "name": "Custom Local Reasoner (本地推理模型)",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "High (高深度)",
+            "value": "high"
+          },
+          {
+            "id": "medium",
+            "label": "Medium (中等)",
+            "value": "medium"
+          },
+          {
+            "id": "low",
+            "label": "Low (低深度)",
+            "value": "low"
+          },
+          {
+            "id": "none",
+            "label": "None (直接输出)",
+            "value": "none"
+          }
+        ]
+      },
+      {
+        "id": "custom-direct",
+        "name": "Custom Local Direct (本地标准模型)",
+        "effortType": "none",
+        "defaultEffort": "none",
+        "efforts": [
+          {
+            "id": "none",
+            "label": "N/A (直接生成)",
+            "value": ""
+          }
+        ]
+      }
+    ],
+    "copilot": [
+      {
+        "id": "claude-sonnet-4.5",
+        "name": "claude-sonnet-4.5",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "id": "claude-haiku-4.5",
+        "name": "claude-haiku-4.5",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "id": "claude-opus-4.5",
+        "name": "claude-opus-4.5",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "id": "claude-sonnet-4",
+        "name": "claude-sonnet-4",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.2-codex",
+        "name": "gpt-5.2-codex",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.1-codex-max",
+        "name": "gpt-5.1-codex-max",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.1-codex",
+        "name": "gpt-5.1-codex",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.2",
+        "name": "gpt-5.2",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.1",
+        "name": "gpt-5.1",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5",
+        "name": "gpt-5",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.1-codex-mini",
+        "name": "gpt-5.1-codex-mini",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5-mini",
+        "name": "gpt-5-mini",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "id": "gpt-4.1",
+        "name": "gpt-4.1",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "id": "gemini-3-pro-preview",
+        "name": "gemini-3-pro-preview",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "none",
+            "label": "none"
+          }
+        ]
+      },
+      {
+        "id": "claude-sonnet-5-5",
+        "name": "Claude Sonnet 5.5",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          }
+        ]
+      },
+      {
+        "id": "claude-opus-5-5",
+        "name": "Claude Opus 5.5",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          }
+        ]
+      },
+      {
+        "id": "claude-fable-5-1",
+        "name": "Claude Fable 5.1",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          }
+        ]
+      },
+      {
+        "id": "claude-haiku-5-5",
+        "name": "Claude Haiku 5.5",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          }
+        ]
+      },
+      {
+        "id": "claude-sonnet-5",
+        "name": "Claude Sonnet 5 (2026 最新混合思考主力旗舰)",
+        "effortType": "thinking_tokens",
+        "defaultEffort": "16384",
+        "efforts": [
+          {
+            "id": "16384",
+            "label": "High (16,384 Thinking Tokens - 深度架构与复杂推演)",
+            "value": "16384"
+          },
+          {
+            "id": "8192",
+            "label": "Medium (8,192 Thinking Tokens - 均衡编码自愈)",
+            "value": "8192"
+          },
+          {
+            "id": "2048",
+            "label": "Low (2,048 Thinking Tokens - 快速轻量思考)",
+            "value": "2048"
+          },
+          {
+            "id": "64000",
+            "label": "Max (64,000 Thinking Tokens - 极致长程逻辑规划)",
+            "value": "64000"
+          },
+          {
+            "id": "0",
+            "label": "Off (0 Tokens - 关闭思考，直接响应)",
+            "value": "0"
+          }
+        ]
+      },
+      {
+        "id": "claude-opus-5",
+        "name": "Claude Opus 5 (2026 顶级 Agentic 编程与系统设计)",
+        "effortType": "thinking_tokens",
+        "defaultEffort": "32768",
+        "efforts": [
+          {
+            "id": "32768",
+            "label": "High (32,768 Thinking Tokens - 全局架构推演)",
+            "value": "32768"
+          },
+          {
+            "id": "16384",
+            "label": "Medium (16,384 Thinking Tokens)",
+            "value": "16384"
+          },
+          {
+            "id": "64000",
+            "label": "Max (64,000 Thinking Tokens)",
+            "value": "64000"
+          },
+          {
+            "id": "0",
+            "label": "Off (关闭思考)",
+            "value": "0"
+          }
+        ]
+      },
+      {
+        "id": "claude-fable-5",
+        "name": "Claude Fable 5 (长程自主 Agent 专用平台)",
+        "effortType": "thinking_tokens",
+        "defaultEffort": "16384",
+        "efforts": [
+          {
+            "id": "16384",
+            "label": "High (16k Tokens)",
+            "value": "16384"
+          },
+          {
+            "id": "8192",
+            "label": "Medium (8k Tokens)",
+            "value": "8192"
+          },
+          {
+            "id": "0",
+            "label": "Off (直接执行)",
+            "value": "0"
+          }
+        ]
+      },
+      {
+        "id": "claude-3-7-sonnet-20250219",
+        "name": "Claude 3.7 Sonnet (经典混合思考版)",
+        "effortType": "thinking_tokens",
+        "defaultEffort": "16384",
+        "efforts": [
+          {
+            "id": "16384",
+            "label": "High (16k Tokens)",
+            "value": "16384"
+          },
+          {
+            "id": "8192",
+            "label": "Medium (8k Tokens)",
+            "value": "8192"
+          },
+          {
+            "id": "2048",
+            "label": "Low (2k Tokens)",
+            "value": "2048"
+          },
+          {
+            "id": "0",
+            "label": "Off (0 Tokens)",
+            "value": "0"
+          }
+        ]
+      },
+      {
+        "id": "claude-3-5-sonnet-20241022",
+        "name": "Claude 3.5 Sonnet v2 (经典编程主力，非思考)",
+        "effortType": "none",
+        "defaultEffort": "none",
+        "efforts": [
+          {
+            "id": "none",
+            "label": "N/A (非思考模型，直接输出代码)",
+            "value": ""
+          }
+        ]
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "name": "GPT-6.1-Sol",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          },
+          {
+            "id": "ultra",
+            "label": "Ultra (最高推理，可自动委派任务)",
+            "value": "ultra"
+          }
+        ]
+      },
+      {
+        "id": "gpt-6-astra",
+        "name": "GPT-6-Astra",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          },
+          {
+            "id": "ultra",
+            "label": "Ultra (最高推理，可自动委派任务)",
+            "value": "ultra"
+          }
+        ]
+      },
+      {
+        "id": "gpt-6-sol",
+        "name": "GPT-6-Sol",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          },
+          {
+            "id": "ultra",
+            "label": "Ultra (最高推理，可自动委派任务)",
+            "value": "ultra"
+          }
+        ]
+      },
+      {
+        "id": "gpt-6-luna",
+        "name": "GPT-6-Luna",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.6-sol",
+        "name": "GPT-5.6-Sol",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          },
+          {
+            "id": "ultra",
+            "label": "Ultra (最高推理，可自动委派任务)",
+            "value": "ultra"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.6-terra",
+        "name": "GPT-5.6-Terra",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          },
+          {
+            "id": "ultra",
+            "label": "Ultra (最高推理，可自动委派任务)",
+            "value": "ultra"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.6-luna",
+        "name": "GPT-5.6-Luna",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.4",
+        "name": "GPT-5.4 (Copilot 核心旗舰推理模型) [历史预设]",
+        "effortType": "copilot_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "High (高强度推演)",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "X-High / Max (极致深度思考)",
+            "value": "xhigh"
+          },
+          {
+            "id": "medium",
+            "label": "Medium (均衡思考)",
+            "value": "medium"
+          },
+          {
+            "id": "low",
+            "label": "Low (轻度思考)",
+            "value": "low"
+          },
+          {
+            "id": "none",
+            "label": "None (直接输出)",
+            "value": "none"
+          }
+        ]
+      },
+      {
+        "id": "o3-mini",
+        "name": "OpenAI o3-mini (高速代码/数学专用推理) [历史预设]",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "High (高深度推理 - 严谨算法与边界推演)",
+            "value": "high"
+          },
+          {
+            "id": "medium",
+            "label": "Medium (中等深度 - 快速自愈迭代)",
+            "value": "medium"
+          },
+          {
+            "id": "low",
+            "label": "Low (快速浅层推理)",
+            "value": "low"
+          }
+        ]
+      },
+      {
+        "id": "o1",
+        "name": "OpenAI o1 (完整通用强推理旗舰) [历史预设]",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "High (完整推理链)",
+            "value": "high"
+          },
+          {
+            "id": "medium",
+            "label": "Medium (标准推理链)",
+            "value": "medium"
+          },
+          {
+            "id": "low",
+            "label": "Low (精简推理链)",
+            "value": "low"
+          }
+        ]
+      },
+      {
+        "id": "gpt-4o",
+        "name": "GPT-4o (Omni 全模态旗舰，非思考) [历史预设]",
+        "effortType": "none",
+        "defaultEffort": "none",
+        "efforts": [
+          {
+            "id": "none",
+            "label": "N/A (非思考模型，直接响应)",
+            "value": ""
+          }
+        ]
+      },
+      {
+        "id": "gemini-4-argon",
+        "name": "Gemini 4 Argon",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          }
+        ]
+      },
+      {
+        "id": "gemini-3.8-flash",
+        "name": "Gemini 3.8 Flash",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          }
+        ]
+      },
+      {
+        "id": "gemini-3.7-flash",
+        "name": "Gemini 3.7 Flash (2026 最新前沿极速 Agent 旗舰)",
+        "effortType": "agy_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "High (深度推理 / 架构推演 - 推荐)",
+            "value": "high"
+          },
+          {
+            "id": "medium",
+            "label": "Medium (均衡推理 / 日常编码)",
+            "value": "medium"
+          },
+          {
+            "id": "low",
+            "label": "Low (快速轻量响应)",
+            "value": "low"
+          },
+          {
+            "id": "none",
+            "label": "Default / None (默认模式)",
+            "value": "none"
+          }
+        ]
+      },
+      {
+        "id": "gemini-3.6-flash",
+        "name": "Gemini 3.6 Flash (高吞吐敏捷推理)",
+        "effortType": "agy_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "High (深度推理)",
+            "value": "high"
+          },
+          {
+            "id": "medium",
+            "label": "Medium (均衡推理)",
+            "value": "medium"
+          },
+          {
+            "id": "low",
+            "label": "Low (快速响应)",
+            "value": "low"
+          }
+        ]
+      },
+      {
+        "id": "gemini-3.5-flash",
+        "name": "Gemini 3.5 Flash",
+        "effortType": "agy_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "High (深度推理)",
+            "value": "high"
+          },
+          {
+            "id": "medium",
+            "label": "Medium (均衡推理)",
+            "value": "medium"
+          },
+          {
+            "id": "low",
+            "label": "Low (快速响应)",
+            "value": "low"
+          }
+        ]
+      },
+      {
+        "id": "gemini-3.1-pro",
+        "name": "Gemini 3.1 Pro (深度推理与超长上下文旗舰)",
+        "effortType": "agy_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "High (深度推理 - 全局代码拓扑审计)",
+            "value": "high"
+          },
+          {
+            "id": "low",
+            "label": "Low (快速推理)",
+            "value": "low"
+          }
+        ]
+      },
+      {
+        "id": "grok-4.6",
+        "name": "Grok 4.6 (2026 最新旗舰推理与 Agent 综合引擎)",
+        "effortType": "copilot_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "Deep Think (开启深度推理模式 - 严密代码审查)",
+            "value": "high"
+          },
+          {
+            "id": "low",
+            "label": "Fast (常规快速模式)",
+            "value": "low"
+          }
+        ]
+      },
+      {
+        "id": "grok-3",
+        "name": "Grok 3 (Deep Reasoning & Synthesis)",
+        "effortType": "copilot_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "Deep Think (深度思考)",
+            "value": "high"
+          },
+          {
+            "id": "low",
+            "label": "Fast (快速模式)",
+            "value": "low"
+          }
+        ]
+      },
+      {
+        "id": "grok-3-mini",
+        "name": "Grok 3 Mini (轻量推理版)",
+        "effortType": "copilot_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "Deep Think",
+            "value": "high"
+          },
+          {
+            "id": "low",
+            "label": "Fast",
+            "value": "low"
+          }
+        ]
+      }
+    ],
+    "pi": [
+      {
+        "id": "google/deep-research-max-preview-04-2026",
+        "name": "deep-research-max-preview-04-2026 (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/deep-research-preview-04-2026",
+        "name": "deep-research-preview-04-2026 (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-2.5-computer-use-preview-10-2025",
+        "name": "gemini-2.5-computer-use-preview-10-2025 (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-2.5-flash",
+        "name": "gemini-2.5-flash (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-2.5-flash-lite",
+        "name": "gemini-2.5-flash-lite (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-2.5-pro",
+        "name": "gemini-2.5-pro (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-3-flash-preview",
+        "name": "gemini-3-flash-preview (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-3.1-flash-lite",
+        "name": "gemini-3.1-flash-lite (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-3.1-flash-lite-image",
+        "name": "gemini-3.1-flash-lite-image (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-3.1-flash-lite-preview",
+        "name": "gemini-3.1-flash-lite-preview (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-3.1-flash-live-preview",
+        "name": "gemini-3.1-flash-live-preview (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-3.1-pro-preview",
+        "name": "gemini-3.1-pro-preview (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-3.1-pro-preview-customtools",
+        "name": "gemini-3.1-pro-preview-customtools (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-3.5-flash",
+        "name": "gemini-3.5-flash (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-3.5-flash-lite",
+        "name": "gemini-3.5-flash-lite (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-3.6-flash",
+        "name": "gemini-3.6-flash (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-3.7-flash",
+        "name": "gemini-3.7-flash (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-3.8-flash",
+        "name": "gemini-3.8-flash (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-4-argon",
+        "name": "gemini-4-argon (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-flash-latest",
+        "name": "gemini-flash-latest (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemini-flash-lite-latest",
+        "name": "gemini-flash-lite-latest (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemma-4-26b-a4b-it",
+        "name": "gemma-4-26b-a4b-it (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "google/gemma-4-31b-it",
+        "name": "gemma-4-31b-it (google)",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "value": "high",
+            "label": "high"
+          },
+          {
+            "value": "medium",
+            "label": "medium"
+          },
+          {
+            "value": "low",
+            "label": "low"
+          },
+          {
+            "value": "minimal",
+            "label": "minimal"
+          },
+          {
+            "value": "xhigh",
+            "label": "xhigh"
+          },
+          {
+            "value": "max",
+            "label": "max"
+          },
+          {
+            "value": "off",
+            "label": "off"
+          }
+        ]
+      },
+      {
+        "id": "claude-sonnet-5-5",
+        "name": "Claude Sonnet 5.5",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          }
+        ]
+      },
+      {
+        "id": "claude-opus-5-5",
+        "name": "Claude Opus 5.5",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          }
+        ]
+      },
+      {
+        "id": "claude-fable-5-1",
+        "name": "Claude Fable 5.1",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          }
+        ]
+      },
+      {
+        "id": "claude-haiku-5-5",
+        "name": "Claude Haiku 5.5",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          }
+        ]
+      },
+      {
+        "id": "claude-sonnet-5",
+        "name": "Claude Sonnet 5 (2026 最新混合思考主力旗舰)",
+        "effortType": "thinking_tokens",
+        "defaultEffort": "16384",
+        "efforts": [
+          {
+            "id": "16384",
+            "label": "High (16,384 Thinking Tokens - 深度架构与复杂推演)",
+            "value": "16384"
+          },
+          {
+            "id": "8192",
+            "label": "Medium (8,192 Thinking Tokens - 均衡编码自愈)",
+            "value": "8192"
+          },
+          {
+            "id": "2048",
+            "label": "Low (2,048 Thinking Tokens - 快速轻量思考)",
+            "value": "2048"
+          },
+          {
+            "id": "64000",
+            "label": "Max (64,000 Thinking Tokens - 极致长程逻辑规划)",
+            "value": "64000"
+          },
+          {
+            "id": "0",
+            "label": "Off (0 Tokens - 关闭思考，直接响应)",
+            "value": "0"
+          }
+        ]
+      },
+      {
+        "id": "claude-opus-5",
+        "name": "Claude Opus 5 (2026 顶级 Agentic 编程与系统设计)",
+        "effortType": "thinking_tokens",
+        "defaultEffort": "32768",
+        "efforts": [
+          {
+            "id": "32768",
+            "label": "High (32,768 Thinking Tokens - 全局架构推演)",
+            "value": "32768"
+          },
+          {
+            "id": "16384",
+            "label": "Medium (16,384 Thinking Tokens)",
+            "value": "16384"
+          },
+          {
+            "id": "64000",
+            "label": "Max (64,000 Thinking Tokens)",
+            "value": "64000"
+          },
+          {
+            "id": "0",
+            "label": "Off (关闭思考)",
+            "value": "0"
+          }
+        ]
+      },
+      {
+        "id": "claude-fable-5",
+        "name": "Claude Fable 5 (长程自主 Agent 专用平台)",
+        "effortType": "thinking_tokens",
+        "defaultEffort": "16384",
+        "efforts": [
+          {
+            "id": "16384",
+            "label": "High (16k Tokens)",
+            "value": "16384"
+          },
+          {
+            "id": "8192",
+            "label": "Medium (8k Tokens)",
+            "value": "8192"
+          },
+          {
+            "id": "0",
+            "label": "Off (直接执行)",
+            "value": "0"
+          }
+        ]
+      },
+      {
+        "id": "claude-3-7-sonnet-20250219",
+        "name": "Claude 3.7 Sonnet (经典混合思考版)",
+        "effortType": "thinking_tokens",
+        "defaultEffort": "16384",
+        "efforts": [
+          {
+            "id": "16384",
+            "label": "High (16k Tokens)",
+            "value": "16384"
+          },
+          {
+            "id": "8192",
+            "label": "Medium (8k Tokens)",
+            "value": "8192"
+          },
+          {
+            "id": "2048",
+            "label": "Low (2k Tokens)",
+            "value": "2048"
+          },
+          {
+            "id": "0",
+            "label": "Off (0 Tokens)",
+            "value": "0"
+          }
+        ]
+      },
+      {
+        "id": "claude-3-5-sonnet-20241022",
+        "name": "Claude 3.5 Sonnet v2 (经典编程主力，非思考)",
+        "effortType": "none",
+        "defaultEffort": "none",
+        "efforts": [
+          {
+            "id": "none",
+            "label": "N/A (非思考模型，直接输出代码)",
+            "value": ""
+          }
+        ]
+      },
+      {
+        "id": "gpt-6.1-sol",
+        "name": "GPT-6.1-Sol",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          },
+          {
+            "id": "ultra",
+            "label": "Ultra (最高推理，可自动委派任务)",
+            "value": "ultra"
+          }
+        ]
+      },
+      {
+        "id": "gpt-6-astra",
+        "name": "GPT-6-Astra",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          },
+          {
+            "id": "ultra",
+            "label": "Ultra (最高推理，可自动委派任务)",
+            "value": "ultra"
+          }
+        ]
+      },
+      {
+        "id": "gpt-6-sol",
+        "name": "GPT-6-Sol",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          },
+          {
+            "id": "ultra",
+            "label": "Ultra (最高推理，可自动委派任务)",
+            "value": "ultra"
+          }
+        ]
+      },
+      {
+        "id": "gpt-6-luna",
+        "name": "GPT-6-Luna",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.6-sol",
+        "name": "GPT-5.6-Sol",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "low",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          },
+          {
+            "id": "ultra",
+            "label": "Ultra (最高推理，可自动委派任务)",
+            "value": "ultra"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.6-terra",
+        "name": "GPT-5.6-Terra",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          },
+          {
+            "id": "ultra",
+            "label": "Ultra (最高推理，可自动委派任务)",
+            "value": "ultra"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.6-luna",
+        "name": "GPT-5.6-Luna",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "low",
+            "label": "low",
+            "value": "low"
+          },
+          {
+            "id": "medium",
+            "label": "medium",
+            "value": "medium"
+          },
+          {
+            "id": "high",
+            "label": "high",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "xhigh",
+            "value": "xhigh"
+          },
+          {
+            "id": "max",
+            "label": "max",
+            "value": "max"
+          }
+        ]
+      },
+      {
+        "id": "gpt-5.4",
+        "name": "GPT-5.4 (Copilot 核心旗舰推理模型) [历史预设]",
+        "effortType": "copilot_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "High (高强度推演)",
+            "value": "high"
+          },
+          {
+            "id": "xhigh",
+            "label": "X-High / Max (极致深度思考)",
+            "value": "xhigh"
+          },
+          {
+            "id": "medium",
+            "label": "Medium (均衡思考)",
+            "value": "medium"
+          },
+          {
+            "id": "low",
+            "label": "Low (轻度思考)",
+            "value": "low"
+          },
+          {
+            "id": "none",
+            "label": "None (直接输出)",
+            "value": "none"
+          }
+        ]
+      },
+      {
+        "id": "o3-mini",
+        "name": "OpenAI o3-mini (高速代码/数学专用推理) [历史预设]",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "High (高深度推理 - 严谨算法与边界推演)",
+            "value": "high"
+          },
+          {
+            "id": "medium",
+            "label": "Medium (中等深度 - 快速自愈迭代)",
+            "value": "medium"
+          },
+          {
+            "id": "low",
+            "label": "Low (快速浅层推理)",
+            "value": "low"
+          }
+        ]
+      },
+      {
+        "id": "o1",
+        "name": "OpenAI o1 (完整通用强推理旗舰) [历史预设]",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "high",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "High (完整推理链)",
+            "value": "high"
+          },
+          {
+            "id": "medium",
+            "label": "Medium (标准推理链)",
+            "value": "medium"
+          },
+          {
+            "id": "low",
+            "label": "Low (精简推理链)",
+            "value": "low"
+          }
+        ]
+      },
+      {
+        "id": "gpt-4o",
+        "name": "GPT-4o (Omni 全模态旗舰，非思考) [历史预设]",
+        "effortType": "none",
+        "defaultEffort": "none",
+        "efforts": [
+          {
+            "id": "none",
+            "label": "N/A (非思考模型，直接响应)",
+            "value": ""
+          }
+        ]
+      },
+      {
+        "id": "custom-reasoner",
+        "name": "Custom Local Reasoner (本地推理模型)",
+        "effortType": "reasoning_effort",
+        "defaultEffort": "medium",
+        "efforts": [
+          {
+            "id": "high",
+            "label": "High (高深度)",
+            "value": "high"
+          },
+          {
+            "id": "medium",
+            "label": "Medium (中等)",
+            "value": "medium"
+          },
+          {
+            "id": "low",
+            "label": "Low (低深度)",
+            "value": "low"
+          },
+          {
+            "id": "none",
+            "label": "None (直接输出)",
+            "value": "none"
+          }
+        ]
+      },
+      {
+        "id": "custom-direct",
+        "name": "Custom Local Direct (本地标准模型)",
+        "effortType": "none",
+        "defaultEffort": "none",
+        "efforts": [
+          {
+            "id": "none",
+            "label": "N/A (直接生成)",
+            "value": ""
+          }
+        ]
+      }
     ]
-  }
+  },
+  "syncMeta": {
+    "antigravity": {
+      "syncedAt": "2026-11-27T14:32:02.867Z",
+      "discoveredCount": 27,
+      "totalCount": 27,
+      "source": "agy models"
+    },
+    "agy1": {
+      "syncedAt": "2026-11-28T07:23:52.326Z",
+      "discoveredCount": 27,
+      "totalCount": 27,
+      "source": "agy1 models"
+    },
+    "codex": {
+      "syncedAt": "2026-11-28T07:23:52.327Z",
+      "discoveredCount": 3,
+      "totalCount": 13,
+      "source": "codex models_cache.json"
+    },
+    "copilot": {
+      "syncedAt": "2026-11-28T07:23:52.327Z",
+      "discoveredCount": 14,
+      "totalCount": 43,
+      "source": "copilot --help"
+    },
+    "pi": {
+      "syncedAt": "2026-11-28T07:23:52.328Z",
+      "discoveredCount": 23,
+      "totalCount": 45,
+      "source": "pi --list-models"
+    }
+  },
+  "syncedAt": "2026-11-28T07:23:52.328Z"
 }
