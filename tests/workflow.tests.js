@@ -354,3 +354,79 @@ test('Workflow budget timeout terminates child process before releasing lease an
     assert.equal(saved.budget.timeTracking.activeIntervals.filter(i => i.stoppedAt === null).length, 0);
 });
 
+test('resume supports bounded timeoutSeconds adjustment across rounds before current-round review binding and rejects invalid or bound changes', async t => {
+    const { store, workspace } = fixture(t);
+    const engine = new Workflow(store, { snapshot: async () => 'x', command: pass,
+        agent: async request => request.role === 'dev' ? dev : JSON.stringify(review()) });
+    const run = engine.create({ ...config(workspace), timeoutSeconds: 1200 });
+    run.phase = 'DEV'; run.status = 'FAILED'; run.error = 'EXECUTION_TIMEOUT';
+    store.save('runs', run);
+
+    for (const bad of [0, 7201, true, false, [1], '', '12.5', '1200s']) {
+        assert.throws(() => engine.resume(run.id, { timeoutSeconds: bad }), /INVALID_RUN_LIMIT/);
+    }
+
+    const resumed = engine.resume(run.id, { timeoutSeconds: 3600 });
+    assert.equal(resumed.continuation.previousTimeoutSeconds, 1200);
+    assert.equal(resumed.continuation.timeoutSeconds, 3600);
+    await engine.active.promise;
+    const completed = store.read('runs', run.id);
+    assert.equal(completed.config.timeoutSeconds, 3600);
+    assert.equal(completed.status, 'APPROVED');
+
+    // Round 2 DEV timeout after Round 1 REVIEW left prior reviewMaterials/completed reviewEpoch must still allow timeout bump.
+    let devCalls = 0, reviewCalls = 0;
+    const multi = new Workflow(store, { snapshot: async () => 'x', command: pass,
+        agent: async request => {
+            if (request.role === 'dev') {
+                devCalls++;
+                if (devCalls === 2) throw new Error('EXECUTION_TIMEOUT: Round 2 DEV timed out');
+                return dev;
+            }
+            reviewCalls++;
+            if (reviewCalls === 1) {
+                return JSON.stringify(review({
+                    verdict: 'REJECTED',
+                    issues: [{ file: 'app.js', lineRange: '1', severity: 'HIGH', problem: 'Needs fix', evidence: 'app.js:1', acceptance: 'Fixed' }]
+                }));
+            }
+            return JSON.stringify(review({
+                verdict: 'APPROVED',
+                verifications: [{ id: 'BUG-0001', result: 'RESOLVED', evidence: 'Verified in app.js:1' }]
+            }));
+        }
+    });
+    const r2 = multi.create({ ...config(workspace), mode: 'direct', timeoutSeconds: 1200, maxRounds: 4, cleanRoundsRequired: 1 });
+    multi.launch(r2);
+    await multi.active.promise;
+    const timedOutR2 = store.read('runs', r2.id);
+    assert.equal(timedOutR2.status, 'FAILED');
+    assert.equal(timedOutR2.round, 2);
+    assert.equal(timedOutR2.phase, 'DEV');
+    assert(timedOutR2.reviewMaterials, 'Round 1 reviewMaterials remains persisted when Round 2 starts');
+    multi.resume(r2.id, { timeoutSeconds: 3600 });
+    await multi.active.promise;
+    const completedR2 = store.read('runs', r2.id);
+    assert.equal(completedR2.config.timeoutSeconds, 3600);
+    assert.equal(completedR2.status, 'APPROVED', completedR2.error);
+
+    // Same-round REVIEW phase, same-round DECIDE->TEST bounceback, or incomplete epoch must forbid timeout changes.
+    const boundReview = engine.create({ ...config(workspace), timeoutSeconds: 1200 });
+    boundReview.phase = 'REVIEW'; boundReview.status = 'FAILED';
+    boundReview.reviewMaterials = { complete: true };
+    store.save('runs', boundReview);
+    assert.throws(() => engine.resume(boundReview.id, { timeoutSeconds: 3600 }), /REVIEW_CONFIG_CHANGE_FORBIDDEN/);
+
+    const sameRoundBounce = engine.create({ ...config(workspace), timeoutSeconds: 1200 });
+    sameRoundBounce.phase = 'TEST'; sameRoundBounce.status = 'FAILED'; sameRoundBounce.round = 1;
+    sameRoundBounce.history = [{ round: 1 }];
+    store.save('runs', sameRoundBounce);
+    assert.throws(() => engine.resume(sameRoundBounce.id, { timeoutSeconds: 3600 }), /REVIEW_CONFIG_CHANGE_FORBIDDEN/);
+
+    const openEpoch = engine.create({ ...config(workspace), timeoutSeconds: 1200 });
+    openEpoch.phase = 'DEV'; openEpoch.status = 'FAILED'; openEpoch.round = 2;
+    openEpoch.reviewEpoch = { round: 1, state: 'OPEN' };
+    store.save('runs', openEpoch);
+    assert.throws(() => engine.resume(openEpoch.id, { timeoutSeconds: 3600 }), /REVIEW_CONFIG_CHANGE_FORBIDDEN/);
+});
+

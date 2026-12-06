@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('fs'),os=require('os'),path=require('path');
-const {PlanningWorkflow,compileDecision,investigation,challenge}=require('../engine/planning-workflow');
+const {PlanningWorkflow,compileDecision,investigation,challenge,synthesis}=require('../engine/planning-workflow');
 const {RunStore}=require('../engine/run-store');
 const {Workflow,applyReview}=require('../engine/workflow');
 const {comparePlans}=require('../engine/planning-state');
@@ -99,7 +99,7 @@ test('human decision switches to an explicitly approved revision and failed crit
   assert.equal(completed.config.scope,nextPlan.scope);assert.equal(completed.history[0].approval.planId,plan.id);assert.equal(completed.history[1].approval.planId,nextPlan.id);
 });
 test('retry retains valid investigation/proposals, identifies invalid response and only repeats missing work',async t=>{
-  const calls=[];let fail=true;const f=fixture(t,{agent:async req=>{calls.push(req.name+':'+req.role);if(fail&&req.name==='Quality'&&req.role==='plan-propose')return 'bad JSON';return answer(req);}});
+  const calls=[];let fail=true;const f=fixture(t,{outputCorrections:0,agent:async req=>{calls.push(req.name+':'+req.role);if(fail&&req.name==='Quality'&&req.role==='plan-propose')return 'bad JSON';return answer(req);}});
   const failed=await ready(f);assert.equal(failed.status,'FAILED');assert.equal(failed.calls.find(c=>c.memberId===failed.members[1].id).status,'INVALID_RESPONSE');
   assert(failed.calls.find(c=>c.status==='INVALID_RESPONSE').responseArtifact);assert(failed.members[0].proposal);fail=false;
   assert.throws(()=>f.engine.retry(failed.id,{workspaceRoot:f.workspace,version:0}),/VERSION_CONFLICT/);
@@ -133,4 +133,73 @@ test('version comparison ignores local proposal IDs and exposes changed acceptan
   next.members[0].proposal.proposals[0].id='P-9-9';next.members[1].proposal.proposals[0].title='A different proposal';
   const nextDecision=decision(next);nextDecision.selections[0].acceptance=[{criterion:'Changed criterion',verification:'New regression'}];
   const comparison=comparePlans(parent,next,nextDecision);assert.deepEqual(comparison.changes.map(c=>c.kind),['CHANGED','ADDED','REMOVED']);assert.equal(comparison.changes[0].after.acceptance[0].criterion,'Changed criterion');assert.equal(comparison.answers.before[0].question,'Allow empty input?');assert.equal(comparison.scope.after,'narrow scope');
+});
+test('automatic format correction retries once on unescaped JSON quotes in the same session and fails closed when exhausted or source changes',async t=>{
+  const calls=[];let synthesizeAttempts=0;
+  const f=fixture(t,{agent:async req=>{
+    calls.push({role:req.role,sessionId:req.sessionId,prompt:req.prompt});
+    if(req.role==='plan-synthesize'){
+      synthesizeAttempts++;
+      if(synthesizeAttempts===1){
+        return '{"recommendedSummary":"s","recommendedProposalIds":["P-1-1"],"deferredProposalIds":["P-2-1"],"tradeoffs":[],"blockingQuestions":[],"unifiedPlan":"Use @GmAction("execute") here"}';
+      }
+      return JSON.stringify({recommendedSummary:'s',recommendedProposalIds:['P-1-1'],deferredProposalIds:['P-2-1'],tradeoffs:[],blockingQuestions:[],unifiedPlan:'Use `@GmAction(\\"execute\\")` here'});
+    }
+    return answer(req);
+  }});
+  f.config={...f.config,synthesize:true};
+  const r=await ready(f);
+  assert.equal(r.status,'READY',r.error);
+  const synthCalls=calls.filter(c=>c.role==='plan-synthesize');
+  assert.equal(synthCalls.length,2);
+  assert.equal(synthCalls[0].sessionId,synthCalls[1].sessionId);
+  assert.match(synthCalls[1].prompt,/PLANNING_OUTPUT_CORRECTION/);
+  assert.match(synthCalls[1].prompt,/Near offset/);
+  assert.match(synthCalls[1].prompt,/Escape every double quote/);
+  assert.equal(r.calls.filter(c=>c.role==='plan-synthesize').map(c=>c.status).join(','),'INVALID_RESPONSE,COMPLETED');
+
+  let failAlways=0;
+  const f2=fixture(t,{agent:async req=>{
+    if(req.role==='plan-propose'&&req.name==='Quality'){failAlways++;return '{"broken"';}
+    return answer(req);
+  }});
+  const failed=await ready(f2);
+  assert.equal(failed.status,'FAILED');
+  assert.equal(failAlways,2);
+  assert.match(failed.error,/INVALID_AGENT_JSON/);
+
+  let source='v1',sourceChangedAttempts=0;
+  const f3=fixture(t,{snapshot:async()=>source,agent:async req=>{
+    if(req.role==='plan-investigate'){sourceChangedAttempts++;source='v2';return '{"broken"';}
+    return answer(req);
+  }});
+  const invalidated=await ready(f3);
+  assert.equal(invalidated.status,'INVALIDATED');
+  assert.equal(sourceChangedAttempts,1);
+});
+test('format correction handles missing investigation paths, non-object array items, unifiedPlan 32k bound, and outputCorrections validation',async t=>{
+  let invAttempts=0;
+  const f=fixture(t,{agent:async req=>{
+    if(req.role==='plan-investigate'){
+      invAttempts++;
+      if(invAttempts===1)return JSON.stringify({summary:'typo',observations:[{file:'does-not-exist.js',evidence:'bad path'}],constraints:[],questions:[]});
+      assert.match(req.prompt,/INVALID_INVESTIGATION_PATH/);
+      assert.doesNotMatch(req.prompt,/unifiedPlan <= 32000/);
+    }
+    return answer(req);
+  }});
+  const r=await ready(f);
+  assert.equal(r.status,'READY',r.error);
+  assert.equal(invAttempts,2);
+
+  assert.throws(()=>investigation(JSON.stringify({summary:'s',observations:[null],constraints:[],questions:[]}),f.workspace),/INVALID_PLANNING_TEXT/);
+  assert.throws(()=>investigation(JSON.stringify({summary:'s',observations:[{file:'missing.js',evidence:'x'}],constraints:[],questions:[]}),f.workspace),/INVALID_INVESTIGATION_PATH/);
+  assert.throws(()=>challenge(JSON.stringify({reviews:[null],questions:[]}),['P-1-1']),/INVALID_PLANNING_REVIEW/);
+
+  const baseSynth={recommendedSummary:'s',recommendedProposalIds:['P-1-1'],deferredProposalIds:['P-2-1'],tradeoffs:[],blockingQuestions:[]};
+  const okPlan='x'.repeat(32000);
+  assert.equal(synthesis(JSON.stringify({...baseSynth,unifiedPlan:okPlan}),['P-1-1','P-2-1']).unifiedPlan.length,32000);
+  assert.throws(()=>synthesis(JSON.stringify({...baseSynth,unifiedPlan:'x'.repeat(32001)}),['P-1-1','P-2-1']),/INVALID_PLANNING_TEXT/);
+
+  for(const bad of [-1,3,'1',1.5])assert.throws(()=>new PlanningWorkflow(f.store,{outputCorrections:bad}),/INVALID_PLANNING_OUTPUT_CORRECTIONS/);
 });

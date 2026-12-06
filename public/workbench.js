@@ -595,8 +595,20 @@
 
     $('wbBtnLoopResume')?.addEventListener('click', async () => {
       try {
-        await api(`/api/runs/${run.id}/resume`, {});
-        showToast('已恢复闭环执行', 'success');
+        const reviewBoundInRound = !!run.wholeReviewAttempt
+          || (run.reviewEpoch && (run.reviewEpoch.round === run.round || run.reviewEpoch.state !== 'COMPLETED'))
+          || (run.targetedReview && run.targetedReview.round === run.round)
+          || (run.history || []).some(h => h.round === run.round);
+        const timedOutDevOrTest = /EXECUTION_TIMEOUT/.test(String(run.error || ''))
+          && ['DEV', 'TEST'].includes(run.phase)
+          && !reviewBoundInRound;
+        const curTimeout = Number(run.config?.timeoutSeconds) || 1200;
+        const nextTimeout = timedOutDevOrTest && curTimeout < 7200
+          ? Math.min(7200, Math.max(3600, curTimeout * 2))
+          : null;
+        const resumeBody = nextTimeout ? { timeoutSeconds: nextTimeout } : {};
+        await api(`/api/runs/${run.id}/resume`, resumeBody);
+        showToast(nextTimeout ? `已恢复闭环执行（单步超时已提升至 ${nextTimeout} 秒）` : '已恢复闭环执行', 'success');
         refreshWorkbench(true);
       } catch (e) { showToast(e.message, 'error'); }
     });

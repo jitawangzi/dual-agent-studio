@@ -294,7 +294,7 @@ class Workflow {
         this.active.promise.catch(() => {});
         return run;
     }
-    resume(id) {
+    resume(id, options = {}) {
         if (this.active || this.store?.guard?.isBusy()) throw new Error('WORKFLOW_BUSY');
         // Check the persisted lease too; acquire() still repeats ownership checks
         // after this preflight to close cross-instance races.
@@ -311,6 +311,24 @@ class Workflow {
         const run = this.store.read('runs', id);
         if (!['STOPPED', 'FAILED', 'INTERRUPTED'].includes(run.status)) throw new Error('RUN_NOT_RESUMABLE');
         if(run.config.reviewMode===whole.MODE&&run.wholeReviewAttempt)throw Error('WHOLE_REVIEW_EXPLICIT_NEW_ROUND_REQUIRED: Failed review is preserved; no automatic replay or correction.');
+        let timeoutAdjustment = null;
+        if (options && typeof options === 'object' && !Array.isArray(options) && options.timeoutSeconds !== undefined && options.timeoutSeconds !== null) {
+            const reviewBoundInRound = !['DEV', 'TEST'].includes(run.phase)
+                || !!run.wholeReviewAttempt
+                || (run.reviewEpoch && (run.reviewEpoch.round === run.round || run.reviewEpoch.state !== 'COMPLETED'))
+                || (run.targetedReview && run.targetedReview.round === run.round)
+                || (run.history || []).some(h => h.round === run.round);
+            if (reviewBoundInRound) throw new Error('REVIEW_CONFIG_CHANGE_FORBIDDEN');
+            const rawTimeout = options.timeoutSeconds;
+            const validType = typeof rawTimeout === 'number' || (typeof rawTimeout === 'string' && /^\d+$/.test(rawTimeout.trim()));
+            const nextTimeout = validType ? Number(rawTimeout) : NaN;
+            if (!Number.isInteger(nextTimeout) || nextTimeout < 1 || nextTimeout > 7200) throw new Error('INVALID_RUN_LIMIT');
+            const previousTimeoutSeconds = run.config.timeoutSeconds ?? 1200;
+            if (nextTimeout !== previousTimeoutSeconds) {
+                timeoutAdjustment = { previousTimeoutSeconds, timeoutSeconds: nextTimeout };
+                run.config.timeoutSeconds = nextTimeout;
+            }
+        }
         if (run.activePid) {
             let alive = false;
             try { process.kill(run.activePid, 0); alive = true; } catch (error) { if (error.code !== 'ESRCH') alive = true; }
@@ -320,7 +338,8 @@ class Workflow {
         if (run.round > run.maxRounds) throw new Error('RUN_BUDGET_EXHAUSTED');
         // Persisted phase is the next unfinished operation, never an instruction to replay edits.
         run.continuation = { fromPhase: run.phase, requestedAt: now(),
-            checkpoint: run.continuationCheckpoint || null };
+            checkpoint: run.continuationCheckpoint || null,
+            ...(timeoutAdjustment || {}) };
         interruptOpenAttempts(run);
         recoverBudget(run);
         return this.launch(run);

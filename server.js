@@ -1151,7 +1151,7 @@ const server = http.createServer(async (req, res) => {
                     sendJson(res, 202, { success: true, runId: run.id }); return;
                 }
                 if (id && action === 'resume') {
-                    const run = workflow.resume(id);
+                    const run = workflow.resume(id, body);
                     sendJson(res, 202, { success: true, runId: run.id }); return;
                 }
                 if (id && action === 'restart-review' && parts.length === 4) {
