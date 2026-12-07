@@ -82,6 +82,14 @@ try {
     try { $null = Invoke-AgentText -Provider codex -Prompt 'Review' -WorkspaceRoot $testDir -SessionDirectory $testDir -Role review }
     catch { $sandboxFailed = $_.Exception.Message -match 'PROVIDER_SANDBOX_FAILED' }
     if (-not $sandboxFailed) { throw 'Sandbox initialization failure must block APPROVED even when Codex exits zero' }
+    $script:seenStdinTimeout = $null
+    function Invoke-CliWithTimeout {
+        param($ExecutablePath, $Arguments, $StdinText, $WorkingDirectory, $EnvironmentVariables, $RoleName, $StdinTimeoutMilliseconds)
+        $script:seenStdinTimeout = $StdinTimeoutMilliseconds
+        return @{ ExitCode = 0; Stdout = '{"event":"result","result":{"status":"SUCCESS","response":"ok"}}'; Stderr = '' }
+    }
+    $stdinTimeoutAnswer = Invoke-AgentText -Provider antigravity -Prompt 'Inspect challenge' -WorkspaceRoot $testDir -SessionDirectory $testDir -Role plan-challenge
+    if ($stdinTimeoutAnswer -ne 'ok' -or $script:seenStdinTimeout -ne 120000) { throw "agy must request 120000ms stdin timeout when supported (got $($script:seenStdinTimeout))" }
     Write-Host 'Provider failure and multiline stdin tests passed.'
 } finally {
     $resolved = [IO.Path]::GetFullPath($testDir)

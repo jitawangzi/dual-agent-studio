@@ -363,6 +363,9 @@ test('whole contract requires explicit exact acknowledgements with JS/PowerShell
     const blocked={...good,scopeComplete:false,verdict:'NEEDS_DECISION',limitations:[...good.limitations,'Required material unreadable'],changeReviews:good.changeReviews.map((c,i)=>i?c:{...c,status:'BLOCKED'})};
     assert.equal(W.validate(blocked,material,run).verdict,'NEEDS_DECISION');assert.throws(()=>W.validate({...blocked,verdict:'APPROVED'},material,run),/SCOPE_INCOMPLETE/);
     assert(!Object.hasOwn(omitted,'acceptedLimitations')); // Never controller-repair the returned object.
+    const samplePrompt=W.prompt({taskPrompt:'Check contract',config:{scope:'repo',reviewProvider:'antigravity',reviewModel:'gemini-4-hydrogen-high',reviewReasoningEffort:'high',acceptedReviewLimitations:[]},bugs:[],testGate:{artifact:'gate.txt'}},{ref:{digest:'fixture',artifact:'m.json'},manifest:{diff:{artifact:'m.diff'},changes:[]}},'D:\\dir');
+    assert.match(samplePrompt,/WHOLE_REVIEW_APPROVAL_CONTRADICTORY/);
+    assert(samplePrompt.length<10000);
 });
 
 test('snapshot Git reads prevent reproducible stat-cache refresh without relying on inherited environment',t=>{

@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 
 <#
 .SYNOPSIS
@@ -25,6 +25,7 @@ function Invoke-CliWithTimeout {
         [Parameter(Mandatory=$false)][string]$RoleName = "CLI",
         [scriptblock]$OnStdoutLine,
         [ValidateSet('Text', 'CodexJson')][string]$OutputProtocol = 'Text',
+        [ValidateRange(1000, 300000)][int]$StdinTimeoutMilliseconds = 30000,
         [switch]$SuppressOutput
     )
 
@@ -125,7 +126,7 @@ function Invoke-CliWithTimeout {
         $stderrTask = $stderrReader.Completion
         $runtime.stdout=$stdoutReader;$runtime.stderr=$stderrReader
         Send-CliPublicDiagnostic 'START'
-        $inputDeadline = [Math]::Min($DeadlineUnixMs, [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + 30000)
+        $inputDeadline = [Math]::Min($DeadlineUnixMs, [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() + $StdinTimeoutMilliseconds)
         # Write bytes directly: no StreamWriter buffer/late synchronous flush
         # during Close, and no continuation can write after cleanup returns.
         $inputBytes = [Text.UTF8Encoding]::new($false).GetBytes($StdinText)

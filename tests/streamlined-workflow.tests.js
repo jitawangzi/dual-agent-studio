@@ -59,6 +59,14 @@ test('TeamProfiles manages built-in and custom profiles and resolves role config
     assert.equal(resolvedRun.config.blockingSeverities, null);
     assert.equal(resolvedRun.config.allowNoTestGate, true);
 
+    assert.throws(() => profiles.save({ ...saved, loopDefaults: { ...saved.loopDefaults, acceptedReviewLimitations: ['Arbitrary prose'] } }), /INVALID_ACCEPTED_REVIEW_LIMITATIONS/);
+    const withLimits = profiles.save({
+        ...saved,
+        loopDefaults: { ...saved.loopDefaults, acceptedReviewLimitations: ['Owned loopback tests do not establish deployed E2E behavior'] }
+    });
+    assert.deepEqual(withLimits.loopDefaults.acceptedReviewLimitations, ['Owned loopback tests do not establish deployed E2E behavior']);
+    assert.deepEqual(profiles.resolveRunConfig('my-team').config.acceptedReviewLimitations, ['Owned loopback tests do not establish deployed E2E behavior']);
+
     assert.throws(() => profiles.remove('heterogeneous-default'), /CANNOT_DELETE_BUILTIN/);
     assert.equal(profiles.remove('my-team').ok, true);
     assert.equal(profiles.get().id, 'heterogeneous-default');
@@ -606,4 +614,94 @@ test('agy1 secondary AGY instance is supported across TeamProfiles, PlanningCapa
         cleanRoundsRequired: 1
     });
     assert.equal(run.config.reviewProvider, 'agy1');
+});
+
+test('Workbench whole-workspace-change failed loop renders relaunch instead of blocked resume and preserves planId on continue', async () => {
+    const vm = require('vm');
+    const elements = new Map();
+    const makeEl = id => {
+        const listeners = {};
+        const el = {
+            id, value: '', innerHTML: '', checked: false, hidden: false, disabled: false, style: {}, dataset: {},
+            options: [], children: [],
+            classList: { toggle: () => {}, add: () => {}, remove: () => {}, contains: () => true },
+            add: opt => { el.options.push(opt); el.children.push(opt); },
+            replaceChildren: (...n) => { el.children = n; el.options = n; },
+            addEventListener: (ev, fn) => { (listeners[ev] ||= []).push(fn); },
+            trigger: async ev => { for (const fn of (listeners[ev] || [])) await fn({ target: el }); },
+            querySelectorAll: () => [], querySelector: () => null, focus: () => {}, appendChild: n => el.children.push(n)
+        };
+        elements.set(id, el);
+        return el;
+    };
+    ['workspaceRoot', 'wbWorkspace', 'wbProfileSelect', 'wbStage', 'wbVerifyCommand', 'wbAllowNoTest', 'wbBlockingSeverities', 'wbLoopDecisionNote'].forEach(makeEl);
+    elements.get('workspaceRoot').value = 'D:\\repo';
+    const requests = [];
+    let currentRun = {
+        id: 'r-whole-fail', workspaceRoot: 'D:\\repo', feature: 'Whole test', mode: 'plan',
+        status: 'FAILED', phase: 'REVIEW', round: 1, maxRounds: 5,
+        taskPrompt: 'Implement patch', approval: { id: 'apr-1', planId: 'plan-1' },
+        config: { reviewMode: 'whole-workspace-change', blockingSeverities: ['CRITICAL', 'HIGH'], verifyCommand: 'npm test', scope: 'all' },
+        wholeReviewAttempt: { round: 1 }, error: 'WHOLE_REVIEW_APPROVAL_CONTRADICTORY', bugs: [], history: []
+    };
+    const loaded = [];
+    const doc = {
+        body: { dataset: {}, classList: { toggle: () => {}, add: () => {}, remove: () => {}, contains: () => true } },
+        documentElement: { style: {} },
+        activeElement: null,
+        getElementById: id => elements.get(id) || null,
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        createElement: tag => makeEl(tag),
+        addEventListener: (ev, fn) => { if (ev === 'DOMContentLoaded') loaded.push(fn); }
+    };
+    const ctx = {
+        document: doc, window: {}, console, setTimeout, clearTimeout, setInterval: () => 0,
+        Option: class { constructor(text, value) { this.textContent = text; this.value = value; } },
+        localStorage: { getItem: () => null, setItem: () => {} },
+        escapeHtml: v => String(v), showToast: () => {}, updateRunningState: () => {},
+        fetch: async (url, init) => {
+            const body = init?.body ? JSON.parse(init.body) : undefined;
+            requests.push({ url, body });
+            if (url === '/api/profiles') return { ok: true, json: async () => [{ id: 'p1', name: 'P1', default: true, dev: { provider: 'antigravity' }, reviewer: { provider: 'antigravity' }, planners: [{}, {}], auditors: [{}], loopDefaults: { reviewMode: 'whole-workspace-change', blockingSeverities: ['CRITICAL', 'HIGH'], allowNoTestGate: false } }] };
+            if (url.startsWith('/api/runs?')) return { ok: true, json: async () => [currentRun] };
+            if (url.startsWith('/api/detect-workspace')) return { ok: true, json: async () => ({ verifyCommand: 'npm test' }) };
+            if (url.startsWith('/api/status')) return { ok: true, json: async () => ({ isRunning: false }) };
+            return { ok: true, json: async () => (url === '/api/runs' ? { runId: 'r-new' } : []) };
+        }
+    };
+    // Intercept stage.innerHTML to expose dynamic action buttons in elements map
+    Object.defineProperty(elements.get('wbStage'), 'innerHTML', {
+        get() { return this._html || ''; },
+        set(val) {
+            this._html = val;
+            for (const btnId of ['wbBtnLoopResume', 'wbBtnLoopRelaunch', 'wbBtnLoopContinue']) {
+                if (val.includes(`id="${btnId}"`)) makeEl(btnId);
+                else elements.delete(btnId);
+            }
+        }
+    });
+    vm.createContext(ctx);
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/workbench.js'), 'utf8'), ctx);
+    for (const cb of loaded) await cb();
+
+    ctx.window.workbenchApp.selectCard('loop');
+    await ctx.window.workbenchApp.refresh(false);
+    assert.equal(elements.has('wbBtnLoopResume'), false, 'must not show dead resume button for failed whole review');
+    assert.equal(elements.has('wbBtnLoopRelaunch'), true, 'must show explicit relaunch button for failed whole review');
+    await elements.get('wbBtnLoopRelaunch').trigger('click');
+    const relaunch = requests.find(r => r.url === '/api/runs' && r.body);
+    assert(relaunch, 'clicking relaunch must post /api/runs');
+    assert.equal(relaunch.body.mode, 'plan');
+    assert.equal(relaunch.body.planId, 'plan-1');
+    assert.equal(relaunch.body.approvalId, 'apr-1');
+
+    currentRun = { ...currentRun, status: 'NEEDS_ATTENTION', error: 'Need decision', wholeReviewAttempt: null };
+    await ctx.window.workbenchApp.refresh(false);
+    elements.get('wbLoopDecisionNote').value = 'Proceed with minimal fix';
+    await elements.get('wbBtnLoopContinue').trigger('click');
+    const decision = requests.find(r => r.url === '/api/runs/r-whole-fail/decision');
+    assert(decision, 'clicking continue must post /decision');
+    assert.equal(decision.body.planId, 'plan-1');
+    assert.equal(decision.body.approvalId, 'apr-1');
 });

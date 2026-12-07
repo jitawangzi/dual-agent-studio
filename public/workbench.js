@@ -557,6 +557,10 @@
           <button type="button" class="btn btn-primary" id="wbBtnLoopContinue" ${busy ? 'disabled' : ''}>▶ 提交指示并继续闭环</button>
         </div>` : '';
 
+    const isWholeFailed = run.status === 'FAILED' && run.config?.reviewMode === 'whole-workspace-change' && !!run.wholeReviewAttempt;
+    const isContradictoryReview = /WHOLE_REVIEW_APPROVAL_CONTRADICTORY/.test(String(run.error || ''));
+    const canResume = ['STOPPED', 'FAILED', 'INTERRUPTED'].includes(run.status) && !isWholeFailed;
+
     stage.innerHTML = `
       <div class="wb-stage-head">
         <div>
@@ -570,9 +574,10 @@
         <span class="wb-tag">🔴 待修阻断: ${blockingBugs.length}</span>
         <span class="wb-tag">⚪ 非阻断观察: ${nonBlockingBugs.length}</span>
         <span class="wb-tag">✅ 已验证关闭: ${closedBugs.length}</span>
-        ${['STOPPED', 'FAILED', 'INTERRUPTED'].includes(run.status) ? `<button type="button" class="btn btn-sm btn-secondary" id="wbBtnLoopResume" ${busy ? 'disabled' : ''}>🔄 断点恢复</button>` : ''}
+        ${canResume ? `<button type="button" class="btn btn-sm btn-secondary" id="wbBtnLoopResume" ${busy ? 'disabled' : ''}>🔄 断点恢复</button>` : ''}
+        ${isWholeFailed ? `<button type="button" class="btn btn-sm btn-secondary" id="wbBtnLoopRelaunch" ${busy ? 'disabled' : ''}>🔁 保留记录并重开新闭环</button>` : ''}
       </div>
-      ${run.error && !escalation ? `<div class="wb-alert error">⚠️ ${esc(run.error)}</div>` : ''}
+      ${run.error && !escalation ? `<div class="wb-alert error">⚠️ ${esc(run.error)}${isContradictoryReview ? '<div class="wb-meta" style="margin-top:6px;">整包复核严格模式下，审核员返回 APPROVED 时不能附带未在 preset 中声明的 limitations；原失败记录已锁定保留，请点击「🔁 保留记录并重开新闭环」重新启动。</div>' : (isWholeFailed ? '<div class="wb-meta" style="margin-top:6px;">整包变更复核失败会保留原记录作为证据，无法原地断点恢复，请点击「🔁 保留记录并重开新闭环」发起新一轮完整验证。</div>' : '')}</div>` : ''}
       ${run.status === 'APPROVED' ? `<div class="wb-alert success">🏆 闭环已完成交付！${esc(run.lastReview?.summary || '')}</div>` : ''}
       ${escalation}
       ${(run.bugs || []).length ? `<details data-detail-key="loop-bugs" open style="margin-top:10px;"><summary>问题台账（共 ${run.bugs.length} 项）</summary>
@@ -612,11 +617,37 @@
         refreshWorkbench(true);
       } catch (e) { showToast(e.message, 'error'); }
     });
+    $('wbBtnLoopRelaunch')?.addEventListener('click', async () => {
+      try {
+        const verifyCommand = currentVerifyCommand() || run.config?.verifyCommand || '';
+        const allowNoTestGate = $('wbAllowNoTest')?.checked ?? !!run.config?.allowNoTestGate;
+        const body = {
+          workspaceRoot: run.workspaceRoot,
+          feature: run.feature || String(run.taskPrompt || '').slice(0, 32),
+          mode: run.mode === 'plan' && run.approval?.planId ? 'plan' : 'direct',
+          ...(run.mode === 'plan' && run.approval?.planId ? { planId: run.approval.planId, approvalId: run.approval.id } : {}),
+          taskPrompt: run.taskPrompt,
+          ...(run.config?.scope ? { scope: run.config.scope } : {}),
+          profileId: selectedProfileId || 'default',
+          blockingSeverities: run.config?.blockingSeverities !== undefined ? run.config.blockingSeverities : ['CRITICAL', 'HIGH'],
+          ...(verifyCommand ? { verifyCommand } : {}),
+          allowNoTestGate
+        };
+        await api('/api/runs', body);
+        showToast('已保留失败记录并发起新一轮整包闭环！', 'success');
+        if (typeof updateRunningState === 'function') updateRunningState(true);
+        refreshWorkbench(true);
+      } catch (e) { showToast('重开闭环失败: ' + e.message, 'error'); }
+    });
     $('wbBtnLoopContinue')?.addEventListener('click', async () => {
       const note = $('wbLoopDecisionNote')?.value?.trim();
       if (!note) return showToast('请填写继续指示', 'warning');
       try {
-        await api(`/api/runs/${run.id}/decision`, { note, extraRounds: 3 });
+        await api(`/api/runs/${run.id}/decision`, {
+          note,
+          extraRounds: 3,
+          ...(run.mode === 'plan' && run.approval?.planId ? { planId: run.approval.planId, approvalId: run.approval.id } : {})
+        });
         if ($('wbLoopDecisionNote')) $('wbLoopDecisionNote').value = '';
         showToast('已继续无人闭环', 'success');
         refreshWorkbench(true);
@@ -1174,6 +1205,13 @@
             <label class="wb-check"><input type="checkbox" id="pfAllowNoTest" ${ld.allowNoTestGate ? 'checked' : ''}> 无测试命令时跳过测试门禁</label>
           </div>
         </div>
+        <div class="pf-field" style="margin-top:8px;">
+          <label>整包审核默认允许的环境边界说明（acceptedReviewLimitations）</label>
+          <div class="pf-checks-col">
+            <label class="wb-check"><input type="checkbox" class="pf-limitation-cb" value="Owned loopback tests do not establish deployed E2E behavior" ${(ld.acceptedReviewLimitations || []).includes('Owned loopback tests do not establish deployed E2E behavior') ? 'checked' : ''}> 允许仅以本机/单测门禁验证（Owned loopback tests do not establish deployed E2E behavior）</label>
+            <label class="wb-check"><input type="checkbox" class="pf-limitation-cb" value="Microbenchmarks do not establish production SLA" ${(ld.acceptedReviewLimitations || []).includes('Microbenchmarks do not establish production SLA') ? 'checked' : ''}> 允许微基准代替生产 SLA 压测（Microbenchmarks do not establish production SLA）</label>
+          </div>
+        </div>
       </div>`;
 
     bindProfileVisualEvents(box);
@@ -1223,6 +1261,12 @@
     $('pfTimeoutSeconds')?.addEventListener('change', e => { p.loopDefaults.timeoutSeconds = Math.max(30, parseInt(e.target.value, 10) || 1200); syncDraftToJsonEditor(); });
     $('pfSynthesize')?.addEventListener('change', e => { p.loopDefaults.synthesizeDiscussion = e.target.checked; syncDraftToJsonEditor(); });
     $('pfAllowNoTest')?.addEventListener('change', e => { p.loopDefaults.allowNoTestGate = e.target.checked; syncDraftToJsonEditor(); });
+    box.querySelectorAll('.pf-limitation-cb').forEach(cb => cb.addEventListener('change', () => {
+      p.loopDefaults.acceptedReviewLimitations = Array.from(box.querySelectorAll('.pf-limitation-cb'))
+        .filter(el => el.checked)
+        .map(el => el.value);
+      syncDraftToJsonEditor();
+    }));
 
     // Dev & Reviewer controls
     box.querySelectorAll('[data-role]').forEach(el => {

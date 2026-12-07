@@ -270,6 +270,15 @@ function sanitizeBlockingSeverities(list) {
     return cleaned;
 }
 
+function sanitizeAcceptedReviewLimitations(list) {
+    if (list === undefined || list === null) return [];
+    const { ENVIRONMENT_LIMITATIONS } = require('./whole-change-review');
+    if (!Array.isArray(list) || list.some(s => typeof s !== 'string' || !ENVIRONMENT_LIMITATIONS.includes(s))) {
+        throw new Error('INVALID_ACCEPTED_REVIEW_LIMITATIONS');
+    }
+    return [...new Set(list)];
+}
+
 function normalizeProfile(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('INVALID_PROFILE');
     const name = String(input.name || '').trim();
@@ -335,6 +344,7 @@ function normalizeProfile(input) {
                 : sanitizeBlockingSeverities(ld.blockingSeverities),
             allowNoTestGate: ld.allowNoTestGate === true,
             reviewMode,
+            acceptedReviewLimitations: sanitizeAcceptedReviewLimitations(ld.acceptedReviewLimitations),
             synthesizeDiscussion: ld.synthesizeDiscussion !== false,
             auditConcurrency: clamp(ld.auditConcurrency, Math.min(3, auditors.length), 1, 4)
         },
@@ -431,6 +441,7 @@ class TeamProfiles {
             blockingSeverities: ld.blockingSeverities,
             allowNoTestGate: ld.allowNoTestGate,
             reviewMode: ld.reviewMode,
+            ...(Array.isArray(ld.acceptedReviewLimitations) ? { acceptedReviewLimitations: ld.acceptedReviewLimitations } : {}),
             ...Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined))
         };
         // Avoid whole-workspace-change hard failure if reviewer was overridden to a non-antigravity provider
@@ -464,4 +475,4 @@ class TeamProfiles {
     }
 }
 
-module.exports = { TeamProfiles, BUILTIN_PROFILES, VALID_SEVERITIES, sanitizeBlockingSeverities };
+module.exports = { TeamProfiles, BUILTIN_PROFILES, VALID_SEVERITIES, sanitizeBlockingSeverities, sanitizeAcceptedReviewLimitations };

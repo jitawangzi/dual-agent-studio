@@ -430,3 +430,25 @@ test('resume supports bounded timeoutSeconds adjustment across rounds before cur
     assert.throws(() => engine.resume(openEpoch.id, { timeoutSeconds: 3600 }), /REVIEW_CONFIG_CHANGE_FORBIDDEN/);
 });
 
+test('DEV accepts trailing JSON after multi-turn progress lines and auto-retries invalid DEV format once', async t => {
+    const { store, workspace } = fixture(t);
+    const prefixedDev = 'Launched build.\nRunning tests.\n' + dev;
+    const engine = new Workflow(store, { snapshot: async () => 'x', command: pass,
+        agent: async request => request.role === 'dev' ? prefixedDev : JSON.stringify(review()) });
+    const run = await finish(engine, engine.create({ ...config(workspace), mode: 'direct', cleanRoundsRequired: 1 }));
+    assert.equal(run.status, 'APPROVED', run.error);
+
+    let devCalls = 0;
+    const retryEngine = new Workflow(store, { snapshot: async () => 'x', command: pass,
+        agent: async request => {
+            if (request.role === 'dev') {
+                devCalls++;
+                return devCalls === 1 ? 'plain status without json' : dev;
+            }
+            return JSON.stringify(review());
+        } });
+    const retried = await finish(retryEngine, retryEngine.create({ ...config(workspace), mode: 'direct', cleanRoundsRequired: 1 }));
+    assert.equal(retried.status, 'APPROVED', retried.error);
+    assert.equal(devCalls, 2);
+});
+

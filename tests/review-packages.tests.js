@@ -432,3 +432,15 @@ test('multipart frontier metadata is transported once with exact receipts and re
     }
     assert.deepEqual(all,m.manifest.contextFrontier);assert.equal(all.length,24);
 });
+
+test('fixed instruction budget scales with maxPromptChars up to 96k while still enforcing WHOLE_PROMPT_BUDGET',async t=>{
+    const f=createFixture(t);
+    const largePlan=await prepare(f,{paths:['app.js'],maxPromptChars:150000},{basePrompt:'p'.repeat(55000)});
+    assert(largePlan.manifest.complete,JSON.stringify(largePlan.manifest.gaps));
+    assert.equal(largePlan.manifest.limits.maxFixedChars,96000);
+    assert(largePlan.parts.every(p=>p.prompt.length<=150000));
+
+    const overCap=await prepare(f,{paths:['app.js'],maxPromptChars:150000},{basePrompt:'p'.repeat(97000)});
+    assert(!overCap.manifest.complete);
+    assert(overCap.manifest.gaps.some(g=>g.reason==='WHOLE_PROMPT_BUDGET'));
+});

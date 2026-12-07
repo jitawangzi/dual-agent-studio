@@ -37,6 +37,37 @@ function requiredText(value, field) {
     if (typeof value !== 'string' || !value.trim()) throw new Error(`INVALID_REVIEW: ${field} is required`);
     return value.trim();
 }
+function parseDevSubmission(text) {
+    let result;
+    try {
+        result = parseObject(text);
+    } catch (error) {
+        // AGY CLI concatenates earlier assistant progress turns into response in non-schema mode.
+        // For DEV submissions only (never REVIEW), accept a single trailing JSON object after plain-text lines.
+        const lines = String(text || '').trim().split(/\r?\n/);
+        const lastJsonStart = lines.findLastIndex(line => line.trim().startsWith('{'));
+        if (lastJsonStart <= 0) throw error;
+        for (const line of lines.slice(0, lastJsonStart)) {
+            const trimmed = line.trim();
+            if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+                try {
+                    const earlier = JSON.parse(trimmed);
+                    if (earlier && typeof earlier === 'object' && !Array.isArray(earlier)) {
+                        throw new Error('INVALID_AGENT_JSON: 存在多个 JSON 对象，拒绝歧义解析');
+                    }
+                } catch (e) {
+                    if (/存在多个 JSON 对象/.test(e.message)) throw e;
+                }
+            }
+        }
+        result = parseObject(lines.slice(lastJsonStart).join('\n'));
+    }
+    requiredText(result.summary, 'developer summary');
+    if (typeof result.needsDecision !== 'boolean' || (!result.needsDecision && !Array.isArray(result.fixes))) {
+        throw new Error('INVALID_DEV_SCHEMA');
+    }
+    return result;
+}
 function applyReview(run, report, snapshot) {
     if (run.reviewMaterials && (!run.reviewMaterials.complete || run.reviewMaterials.binding.snapshot !== snapshot)) throw new Error('REVIEW_MATERIALS_NOT_VALID');
     if (!['APPROVED', 'REJECTED', 'NEEDS_DECISION'].includes(report.verdict) ||
@@ -851,9 +882,22 @@ ${bugsSection}
 Last independent review: ${JSON.stringify(run.lastReview)}
 Last test evidence: ${JSON.stringify(run.testGate)}
 Return ONLY JSON {"summary":"changes and validation","needsDecision":boolean,"fixes":[{"id":"BUG-0001","summary":"fix or disagreement evidence"}]}. Set needsDecision honestly; controllerManagedReview=${run.config.controllerManagedReview===true} structurally parks successful completion for controller material preparation regardless of this flag.`;
-                    const submission = await this.call(run, 'dev', prompt, signal, parseObject);
-                    requiredText(submission.summary, 'developer summary');
-                    if (typeof submission.needsDecision !== 'boolean' || (!submission.needsDecision && !Array.isArray(submission.fixes))) throw new Error('INVALID_DEV_SCHEMA');
+                    let submission;
+                    let devPrompt = prompt;
+                    for (let devAttempt = 0; devAttempt <= 1; devAttempt++) {
+                        try {
+                            submission = await this.call(run, 'dev', devPrompt, signal, parseDevSubmission);
+                            break;
+                        } catch (error) {
+                            const code = String(error?.message || '').split(':')[0];
+                            if (devAttempt === 0 && ['INVALID_AGENT_JSON', 'INVALID_DEV_SCHEMA', 'INVALID_REVIEW'].includes(code) && !signal.aborted) {
+                                this.emit('log', { time: now(), type: 'stderr', message: `DEV 输出格式校验失败，自动发起格式纠正重试 (${error.message})`, runId: run.id });
+                                devPrompt = `${prompt}\n\nDEV_OUTPUT_CORRECTION\nYour previous response was rejected (${error.message}). Continue in this SAME session without re-editing files or outputting any status/progress preface. Return ONLY one raw JSON object: {"summary":"changes and validation","needsDecision":boolean,"fixes":[{"id":"BUG-0001","summary":"fix or disagreement evidence"}]}.`;
+                                continue;
+                            }
+                            throw error;
+                        }
+                    }
                     run.currentDevSubmission = submission;
                     const afterDev=await this.sourceIdentity(run,signal);
                     const wholeEnd=run.config.reviewMode===whole.MODE?whole.stableCapture(run,path.dirname(this.store.file('runs',run.id))):null;

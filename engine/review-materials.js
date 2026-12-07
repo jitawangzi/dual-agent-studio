@@ -8,7 +8,7 @@ const { compareManifests } = require('./source-manifest');
 
 const VERSION = 5;
 const CONTEXT_DEPTH = 1;
-const { packageSources, DEFAULT_MAX_PARTS, MAX_PARTS } = require('./review-packages');
+const { packageSources, DEFAULT_MAX_PARTS, MAX_PARTS, fixedPromptBudget } = require('./review-packages');
 const LIMITS = { maxPromptChars: 150000, maxFileChars: 65000, maxFiles: 80, maxParts: DEFAULT_MAX_PARTS };
 const DIRS = /^(?:\.git|\.studio|\.ai-workspace|\.codex|\.agents|\.aws|\.ssh|node_modules|vendor|target|build|dist|out|coverage|logs?|sessions?|runtime|owners?|ownership|permissions?|\.venv|venv|__pycache__|\.gradle|\.idea|\.next)$/i;
 const SECRET = /(?:^|[/. _-])(?:credentials?|secrets?|private|jdbc|keystore|truststore|id_rsa|id_ed25519|owners?|ownership|permissions?)(?:[/. _-]|$)|(?:^|\/)\.env(?:[./_-]|$)|\.(?:pem|key|p12|pfx|jks|keystore)$/i;
@@ -517,7 +517,7 @@ async function prepare({ workspace, before, current, config:input, gate, evidenc
         gateIdentity:hash(JSON.stringify(gate)),evidenceDigest:hash(evidence),instructionsIdentity:hash(basePrompt + endInstructions),baselineIdentity:before?.snapshot||null,changeProvenanceIdentity:hash(JSON.stringify(changeProvenance))};
     const result = {version:VERSION,binding,changeProvenance,selectionMode,changedFiles:changed,renameCandidates:changes?.renameCandidates||[],files,gaps,externalReferences,requiredReferences,testSelection,contextFrontier,coverage:{mandatoryPaths,testScopePaths:relevanceRoots,contextDepth:CONTEXT_DEPTH,policy:'TASK_ROOTS_AND_RELEVANT_TESTS_PLUS_DIRECT_SEMANTIC_CONTEXT_REQUIRED_FIXTURES_AND_GENERATED_CONTRACT_FRONTIER',meaning:'Complete transport of declared task scope; unchanged generated contracts, deeper dependencies and runtime configuration may be NOT_SUPPLIED frontier. Whole-project semantics are not certified. Reviewer must request specific safe paths when necessary.'},complete:gaps.length===0,
         evidence:{artifact:gate.artifact,sha256:hash(evidence),chars:evidence.length,suppliedRange:{start:Math.max(0,evidence.length-16000),end:evidence.length},truncated:evidence.length>16000},
-        exclusions:'Only JVM source log packages bypass log directory exclusion; no other excluded directory traversal. Explicit safe engineering Markdown only. Deployment env/logging configuration is never supplied as context. Documentation navigation is optional context, not executable dependency. UTF-8 source has full-file hashes and contiguous actual line ranges.',limits:{...config,maxFixedChars:48000,maxRequiredFiles:1024,maxChunks:2048}};
+        exclusions:'Only JVM source log packages bypass log directory exclusion; no other excluded directory traversal. Explicit safe engineering Markdown only. Deployment env/logging configuration is never supplied as context. Documentation navigation is optional context, not executable dependency. UTF-8 source has full-file hashes and contiguous actual line ranges.',limits:{...config,maxFixedChars:fixedPromptBudget(config),maxRequiredFiles:1024,maxChunks:2048}};
     const evidenceData = '\nBEGIN_STUDIO_GATE_EVIDENCE_DATA\n' + JSON.stringify({artifact:gate.artifact,sha256:hash(evidence),command:gate.command,status:gate.status,snapshot:gate.snapshot,output:evidence.slice(-16000),truncated:evidence.length>16000}) + '\nEND_STUDIO_GATE_EVIDENCE_DATA\n';
     const packaged = packageSources(result,sources,basePrompt + evidenceData,endInstructions,config);
     return { manifest:result, sourceManifest:start, prompt:packaged[0]?.prompt || '', parts:packaged };

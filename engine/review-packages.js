@@ -4,6 +4,11 @@ const phaseContract = require('./review-phase-contract');
 const DEFAULT_MAX_PARTS = 32;
 const MAX_PARTS = 128;
 const FRAMING_VERSION = 1;
+function fixedPromptBudget(config = {}) {
+    const maxPromptChars = Number.isInteger(config.maxPromptChars) ? config.maxPromptChars : 150000;
+    const reserve = Math.min(16896, Math.floor(maxPromptChars * 0.3));
+    return Math.max(0, Math.min(96000, maxPromptChars - reserve));
+}
 
 // Finite multipart transport. A chunk never truncates a line, and consecutive
 // strings encode consecutive original lines, including blank and final lines.
@@ -49,7 +54,8 @@ function packageSources(manifest, sources, base, end, config) {
         const placeholder={...sample,id:'0'.repeat(64)};
         return Math.min(config.maxFileChars,promptLimit-prompt([placeholder],sizingCount-1,sizingCount).length+JSON.stringify(placeholder).length)-128;
     }
-    if(base.length+end.length>48000)manifest.gaps.push({path:'.',reason:'WHOLE_PROMPT_BUDGET',detail:'Fixed instructions/evidence exceed the 48000-character envelope; required instructions are never truncated.'});
+    const fixedLimit=fixedPromptBudget(config);
+    if(base.length+end.length>fixedLimit)manifest.gaps.push({path:'.',reason:'WHOLE_PROMPT_BUDGET',detail:`Fixed instructions/evidence exceed the ${fixedLimit}-character envelope; required instructions are never truncated.`});
     if(!manifest.gaps.some(g=>g.reason==='WHOLE_PROMPT_BUDGET'))for(const source of sources) {
         let first=0;
         while(first<source.lines.length) {
@@ -154,4 +160,4 @@ function aggregate(reports, manifest, parts, pending = [], targeted = false) {
         coverage:reports.flatMap(r=>r.coverage),coverageDetails:[...details.values()],issues:findings,
         verifications:checks.filter(v=>!findings.some(f=>f.id===v.id)),...(acceptanceChecks.length?{acceptanceChecks}:{})};
 }
-module.exports={DEFAULT_MAX_PARTS,MAX_PARTS,packageSources,validateReceipt,aggregate};
+module.exports={DEFAULT_MAX_PARTS,MAX_PARTS,fixedPromptBudget,packageSources,validateReceipt,aggregate};

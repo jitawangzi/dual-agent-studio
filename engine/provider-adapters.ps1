@@ -273,6 +273,11 @@ function Invoke-AgentText {
             $stdin = $agySession.Stdin
             $streamArguments.OnStdoutLine = $agySession.OnStdoutLine
             $streamArguments.SuppressOutput = $true
+            # Large stream-json prompts over Windows anonymous pipes can stall until dual Electron/Node CLIs finish cold start.
+            $invokeCmd = $ExecutionContext.InvokeCommand.GetCommand('Invoke-CliWithTimeout', [System.Management.Automation.CommandTypes]::Function)
+            if ($invokeCmd -and $invokeCmd.Parameters -and $invokeCmd.Parameters.ContainsKey('StdinTimeoutMilliseconds')) {
+                $streamArguments.StdinTimeoutMilliseconds = 120000
+            }
             # Replace only the deadline, preserving either legacy or stream transport args.
             $remainingMs = $DeadlineUnixMs - [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             if ($remainingMs -lt 1) { throw 'EXECUTION_TIMEOUT: Provider deadline exhausted.' }
