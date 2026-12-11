@@ -26,10 +26,26 @@ const { planExport, buildExport } = require('./engine/evidence-export');
 const { validateImportedBundle, renderReport } = require('./engine/evidence-report');
 const { previewArchive, applyArchive, restoreArchive, listArchives, getArchivedRecordSet } = require('./engine/record-archive');
 const { getStorageOverview, buildDiagnosticPackage } = require('./engine/diagnostics');
-const runStore = new RunStore(process.env.STUDIO_DATA_DIR || path.join(__dirname, '.studio'));
+const {
+    getInstanceInfo,
+    spawnInstance,
+    claimInstanceSlot,
+    updateInstanceSlotPort,
+    releaseInstanceSlot,
+    listInstances,
+    stopSecondaryInstance,
+    EXIT_CODE_PORT_IN_USE,
+    EXIT_CODE_SLOT_IN_USE
+} = require('./engine/instance-manager');
+const DEFAULT_DATA_DIR = path.join(__dirname, '.studio');
+const runStore = new RunStore(process.env.STUDIO_DATA_DIR || DEFAULT_DATA_DIR);
+const PROFILES_DIR = process.env.STUDIO_PROFILES_DIR ? path.resolve(process.env.STUDIO_PROFILES_DIR) : runStore.root;
+const PRIMARY_DATA_DIR = process.env.STUDIO_PROFILES_DIR ? path.resolve(process.env.STUDIO_PROFILES_DIR) : DEFAULT_DATA_DIR;
+const INSTANCES_DIR = process.env.STUDIO_INSTANCES_DIR ? path.resolve(process.env.STUDIO_INSTANCES_DIR) : path.join(__dirname, '.studio-instances');
+const INSTANCE_NAME = process.env.STUDIO_INSTANCE_NAME || '';
 const agentHealth = new AgentHealth({store: runStore, catalog:getModelsConfig});
 const auditTemplates = new AuditTemplates(runStore.root,getModelsConfig);
-const teamProfiles = new TeamProfiles(runStore.root);
+const teamProfiles = new TeamProfiles(PROFILES_DIR);
 const workflow = new Workflow(runStore, { emit: (type, data) => {
     if (type === 'log') appendLog(data.message, data.type);
     else broadcast(type, data);
@@ -66,35 +82,33 @@ let isDiscussing = false;
 let discussionGeneration = 0;         // Incremented per discussion or on abort to invalidate stale discussions
 let logs = [];
 const sseClients = new Set();
-if (require.main === module) {
-    (async () => {
-        try {
-            if (runStore?.guard) {
-                const rec = await runStore.guard.recover();
-                if (rec.state === 'BUSY' || rec.reason === 'ANOTHER_INSTANCE_ALIVE' || rec.reason === 'UNKNOWN_PROCESS_STATUS') {
-                    return;
-                }
-            }
-            let lease = null;
-            try {
-                if (runStore?.guard) {
-                    lease = await runStore.guard.acquire({ kind: 'maintenance', id: 'server-recovery' });
-                }
-            } catch {
+async function runStartupRecovery() {
+    try {
+        if (runStore?.guard) {
+            const rec = await runStore.guard.recover();
+            if (rec.state === 'BUSY' || rec.reason === 'ANOTHER_INSTANCE_ALIVE' || rec.reason === 'UNKNOWN_PROCESS_STATUS') {
                 return;
             }
-            try {
-                workflow.recover();
-                auditWorkflow.recover();
-                planningWorkflow.recover();
-                agentHealth.recover();
-            } finally {
-                lease?.release?.();
-            }
-        } catch (err) {
-            console.error('Server startup recovery failed:', err);
         }
-    })();
+        let lease = null;
+        try {
+            if (runStore?.guard) {
+                lease = await runStore.guard.acquire({ kind: 'maintenance', id: 'server-recovery' });
+            }
+        } catch {
+            return;
+        }
+        try {
+            workflow.recover();
+            auditWorkflow.recover();
+            planningWorkflow.recover();
+            agentHealth.recover();
+        } finally {
+            lease?.release?.();
+        }
+    } catch (err) {
+        console.error('Server startup recovery failed:', err);
+    }
 }
 
 function readRequestJson(req, maxBytes = 1024 * 1024) {
@@ -150,8 +164,7 @@ function getProjects() {
 
 function saveProjects(list) {
     try {
-        fs.mkdirSync(path.dirname(PROJECTS_FILE), { recursive: true });
-        fs.writeFileSync(PROJECTS_FILE, JSON.stringify(list, null, 2), 'utf-8');
+        atomicJson(PROJECTS_FILE, list);
     } catch {}
 }
 
@@ -815,11 +828,31 @@ function isWorkflowBusy() {
     );
 }
 
+function currentInstanceInfo() {
+    const addr = server && typeof server.address === 'function' ? server.address() : null;
+    const livePort = addr && typeof addr === 'object' && addr.port ? addr.port : Number(PORT);
+    return getInstanceInfo({
+        port: livePort,
+        dataDir: runStore.root,
+        defaultDataDir: PRIMARY_DATA_DIR,
+        profilesDir: PROFILES_DIR,
+        instancesRoot: INSTANCES_DIR,
+        name: INSTANCE_NAME,
+        pid: process.pid
+    });
+}
+
+function classifyJsonRequestError(error) {
+    if (error?.message === 'REQUEST_TOO_LARGE') return { status: 413, error: 'REQUEST_TOO_LARGE' };
+    if (error instanceof SyntaxError) return { status: 400, error: 'INVALID_JSON' };
+    return null;
+}
+
 const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, `http://${req.headers.host}`);
     const pathname = url.pathname;
     // Interrupted test processes remain authoritative until the OS confirms they exited.
-    if(req.method==='POST'&&pathname.startsWith('/api/')&&pathname!=='/api/stop'&&!auditWorkflow.active&&auditWorkflow.hasLiveClosureTest()){
+    if(req.method==='POST'&&pathname.startsWith('/api/')&&!['/api/stop','/api/instances/spawn','/api/instances/stop'].includes(pathname)&&!auditWorkflow.active&&auditWorkflow.hasLiveClosureTest()){
         sendJson(res,409,{error:'PREVIOUS_PROCESS_STILL_RUNNING'});return;
     }
 
@@ -831,6 +864,119 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'OPTIONS') {
         res.writeHead(204);
         res.end();
+        return;
+    }
+
+    if (pathname === '/api/instance' && req.method === 'GET') {
+        sendJson(res, 200, currentInstanceInfo());
+        return;
+    }
+    if (pathname === '/api/instances' && req.method === 'GET') {
+        try {
+            const current = currentInstanceInfo();
+            const instances = await listInstances({
+                defaultDataDir: PRIMARY_DATA_DIR,
+                instancesRoot: INSTANCES_DIR
+            });
+            if (!instances.some(item => item.pid === current.pid)) {
+                instances.push({
+                    pid: current.pid,
+                    port: current.port,
+                    name: current.name,
+                    url: `http://localhost:${current.port}`,
+                    isPrimary: current.isPrimary,
+                    dataDir: current.dataDir,
+                    startedAt: null
+                });
+                instances.sort((a, b) => (a.isPrimary === b.isPrimary ? a.port - b.port : (a.isPrimary ? -1 : 1)));
+            }
+            sendJson(res, 200, { current, instances });
+        } catch (error) {
+            sendJson(res, 500, { error: error?.message || 'LIST_INSTANCES_FAILED' });
+        }
+        return;
+    }
+    if (pathname === '/api/instances/spawn' && req.method === 'POST') {
+        try {
+            const body = await readRequestJson(req);
+            if (!body || typeof body !== 'object' || Array.isArray(body)) {
+                sendJson(res, 400, { error: 'INVALID_REQUEST_BODY' });
+                return;
+            }
+            const launched = await spawnInstance({
+                repoRoot: __dirname,
+                serverEntry: path.join(__dirname, 'server.js'),
+                instancesRoot: INSTANCES_DIR,
+                profilesDir: PROFILES_DIR,
+                modelsFile: MODELS_FILE,
+                preferredPort: body.port,
+                name: body.name
+            });
+            sendJson(res, 200, launched);
+        } catch (error) {
+            const reqErr = classifyJsonRequestError(error);
+            if (reqErr) {
+                sendJson(res, reqErr.status, { error: reqErr.error });
+                return;
+            }
+            const msg = error?.message || 'INSTANCE_SPAWN_FAILED';
+            const status = /PORT_IN_USE|INSTANCE_SLOT_IN_USE/.test(msg)
+                ? 409
+                : /INVALID_INSTANCE_NAME|INVALID_PORT|INVALID_INSTANCES_ROOT|INVALID_REQUEST_BODY/.test(msg)
+                    ? 400
+                    : 500;
+            const payload = { error: msg };
+            if (error?.existing) payload.existing = error.existing;
+            sendJson(res, status, payload);
+        }
+        return;
+    }
+    if (pathname === '/api/instances/stop' && req.method === 'POST') {
+        try {
+            const body = await readRequestJson(req);
+            if (!body || typeof body !== 'object' || Array.isArray(body)) {
+                sendJson(res, 400, { error: 'INVALID_REQUEST_BODY' });
+                return;
+            }
+            const result = await stopSecondaryInstance({
+                port: body.port,
+                defaultDataDir: PRIMARY_DATA_DIR,
+                instancesRoot: INSTANCES_DIR
+            });
+            sendJson(res, 200, result);
+        } catch (error) {
+            const reqErr = classifyJsonRequestError(error);
+            if (reqErr) {
+                sendJson(res, reqErr.status, { error: reqErr.error });
+                return;
+            }
+            const msg = error?.message || 'INSTANCE_STOP_FAILED';
+            const status = error?.status
+                || (/PRIMARY_INSTANCE_SHUTDOWN_FORBIDDEN/.test(msg) ? 403
+                    : /INSTANCE_NOT_FOUND/.test(msg) ? 404
+                        : /WORKFLOW_BUSY/.test(msg) ? 409
+                            : /INVALID_PORT/.test(msg) ? 400 : 500);
+            sendJson(res, status, { error: msg });
+        }
+        return;
+    }
+    if (pathname === '/api/instance/shutdown' && req.method === 'POST') {
+        const info = currentInstanceInfo();
+        if (info.isPrimary) {
+            sendJson(res, 403, { error: 'PRIMARY_INSTANCE_SHUTDOWN_FORBIDDEN' });
+            return;
+        }
+        if (isWorkflowBusy()) {
+            sendJson(res, 409, { error: 'WORKFLOW_BUSY' });
+            return;
+        }
+        try { releaseInstanceSlot(runStore.root, process.pid); } catch {}
+        sendJson(res, 200, { ok: true, shuttingDown: true, port: info.port, pid: process.pid });
+        setTimeout(() => {
+            try { server.closeAllConnections?.(); } catch {}
+            try { server.close(() => process.exit(0)); } catch { process.exit(0); }
+            setTimeout(() => process.exit(0), 500).unref();
+        }, 50).unref();
         return;
     }
 
@@ -1588,7 +1734,8 @@ const server = http.createServer(async (req, res) => {
             isDiscussing: isDiscussing || planningWorkflow.active !== null,
             config: activeConfig,
             mailbox: mb,
-            logsCount: logs.length
+            logsCount: logs.length,
+            instance: currentInstanceInfo()
         }));
         return;
     }
@@ -2123,11 +2270,48 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) {
-    server.listen(PORT, '127.0.0.1', () => {
-        console.log(`================================================================`);
-        console.log(` 🚀 Dual-Agent Studio is running at: http://localhost:${PORT}`);
-        console.log(`================================================================`);
+    let slotClaimed = false;
+    const cleanupSlot = () => {
+        if (!slotClaimed) return;
+        slotClaimed = false;
+        releaseInstanceSlot(runStore.root, process.pid);
+    };
+
+    process.once('exit', cleanupSlot);
+    process.once('SIGINT', () => { cleanupSlot(); process.exit(0); });
+    process.once('SIGTERM', () => { cleanupSlot(); process.exit(0); });
+
+    server.on('error', (err) => {
+        console.error('Failed to bind Dual-Agent Studio server:', err.message);
+        cleanupSlot();
+        process.exit(err && err.code === 'EADDRINUSE' ? EXIT_CODE_PORT_IN_USE : 1);
     });
+
+    (async () => {
+        try {
+            const preInfo = currentInstanceInfo();
+            await claimInstanceSlot(runStore.root, {
+                port: preInfo.port,
+                name: preInfo.name,
+                isPrimary: preInfo.isPrimary,
+                pid: process.pid
+            });
+            slotClaimed = true;
+        } catch (err) {
+            console.error(err.message);
+            process.exit(err && err.code === 'INSTANCE_SLOT_IN_USE' ? EXIT_CODE_SLOT_IN_USE : 1);
+            return;
+        }
+
+        server.listen(PORT, '127.0.0.1', () => {
+            const liveInfo = currentInstanceInfo();
+            updateInstanceSlotPort(runStore.root, liveInfo.port, process.pid);
+            console.log(`================================================================`);
+            console.log(` 🚀 Dual-Agent Studio is running at: http://localhost:${liveInfo.port}`);
+            console.log(`================================================================`);
+            runStartupRecovery();
+        });
+    })();
 }
 
 module.exports = {

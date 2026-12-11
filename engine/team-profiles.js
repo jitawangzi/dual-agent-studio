@@ -352,20 +352,105 @@ function normalizeProfile(input) {
     };
 }
 
+function sleepSync(ms) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function isPidAliveSync(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (err) {
+        return err.code === 'EPERM';
+    }
+}
+
 class TeamProfiles {
     constructor(storeRoot) {
         this.file = path.join(storeRoot, 'team-profiles.json');
+        this.lockFile = `${this.file}.lock`;
+    }
+    readCustomRaw({ strict = false } = {}) {
+        if (!fs.existsSync(this.file)) return { profiles: [], defaultProfileId: null };
+        let lastErr = null;
+        for (let attempt = 0; attempt < 4; attempt++) {
+            try {
+                const raw = fs.readFileSync(this.file, 'utf8');
+                const parsed = JSON.parse(raw);
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                    throw new Error('INVALID_PROFILES_STORAGE');
+                }
+                return {
+                    profiles: Array.isArray(parsed.profiles) ? parsed.profiles : [],
+                    defaultProfileId: typeof parsed.defaultProfileId === 'string' ? parsed.defaultProfileId : null
+                };
+            } catch (err) {
+                lastErr = err;
+                if (['EPERM', 'EACCES', 'EBUSY'].includes(err.code) && attempt < 3) {
+                    sleepSync(25 * (2 ** attempt));
+                    continue;
+                }
+                break;
+            }
+        }
+        if (strict) {
+            throw new Error(`PROFILES_READ_FAILED: ${lastErr?.message || 'unknown error'}`);
+        }
+        return { profiles: [], defaultProfileId: null };
     }
     readCustom() {
+        return this.readCustomRaw({ strict: false });
+    }
+    readCustomStrict() {
+        return this.readCustomRaw({ strict: true });
+    }
+    withWriteLock(fn) {
+        fs.mkdirSync(path.dirname(this.lockFile), { recursive: true });
+        const token = crypto.randomUUID();
+        let acquired = false;
+        for (let attempt = 0; attempt < 80; attempt++) {
+            try {
+                fs.writeFileSync(this.lockFile, JSON.stringify({ pid: process.pid, token, time: Date.now() }), { flag: 'wx', encoding: 'utf8' });
+                acquired = true;
+                break;
+            } catch (err) {
+                if (err.code !== 'EEXIST') {
+                    if (['EPERM', 'EACCES', 'EBUSY'].includes(err.code) && attempt < 79) {
+                        sleepSync(25);
+                        continue;
+                    }
+                    throw err;
+                }
+                try {
+                    const data = JSON.parse(fs.readFileSync(this.lockFile, 'utf8'));
+                    const stale = !data || !data.pid || !isPidAliveSync(data.pid) || (Date.now() - (data.time || 0) > 5000);
+                    if (stale) {
+                        try { fs.unlinkSync(this.lockFile); } catch {}
+                        continue;
+                    }
+                } catch {
+                    try {
+                        const st = fs.statSync(this.lockFile);
+                        if (Date.now() - st.mtimeMs > 5000) {
+                            try { fs.unlinkSync(this.lockFile); } catch {}
+                            continue;
+                        }
+                    } catch {}
+                }
+                sleepSync(40);
+            }
+        }
+        if (!acquired) throw new Error('PROFILES_LOCK_TIMEOUT');
         try {
-            if (!fs.existsSync(this.file)) return { profiles: [], defaultProfileId: null };
-            const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-            return {
-                profiles: Array.isArray(parsed.profiles) ? parsed.profiles : [],
-                defaultProfileId: typeof parsed.defaultProfileId === 'string' ? parsed.defaultProfileId : null
-            };
-        } catch {
-            return { profiles: [], defaultProfileId: null };
+            return fn();
+        } finally {
+            try {
+                if (fs.existsSync(this.lockFile)) {
+                    const data = JSON.parse(fs.readFileSync(this.lockFile, 'utf8'));
+                    if (data && data.token === token) fs.unlinkSync(this.lockFile);
+                }
+            } catch {}
         }
     }
     writeCustom(data) {
@@ -394,34 +479,45 @@ class TeamProfiles {
     }
     save(input) {
         const normalized = normalizeProfile(input);
-        const state = this.readCustom();
-        const idx = state.profiles.findIndex(p => p.id === normalized.id);
-        if (idx >= 0) state.profiles[idx] = normalized;
-        else state.profiles.push(normalized);
-        if (normalized.default) state.defaultProfileId = normalized.id;
-        else if (state.defaultProfileId === normalized.id) state.defaultProfileId = null;
-        this.writeCustom(state);
-        return this.get(normalized.id);
+        return this.withWriteLock(() => {
+            const state = this.readCustomStrict();
+            const idx = state.profiles.findIndex(p => p.id === normalized.id);
+            if (idx >= 0) state.profiles[idx] = normalized;
+            else state.profiles.push(normalized);
+            if (normalized.default) state.defaultProfileId = normalized.id;
+            else if (state.defaultProfileId === normalized.id) state.defaultProfileId = null;
+            this.writeCustom(state);
+            return this.get(normalized.id);
+        });
     }
     setDefault(id) {
-        const profile = this.get(id);
-        const state = this.readCustom();
-        state.defaultProfileId = profile.id;
-        this.writeCustom(state);
-        return this.get(profile.id);
+        return this.withWriteLock(() => {
+            const state = this.readCustomStrict();
+            const customIds = new Set(state.profiles.map(p => p.id));
+            const exists = customIds.has(id) || BUILTIN_PROFILES.some(p => p.id === id) || !id || id === 'default';
+            if (!exists) throw new Error(`PROFILE_NOT_FOUND: ${id}`);
+            const resolvedId = (!id || id === 'default')
+                ? (state.defaultProfileId || 'heterogeneous-default')
+                : id;
+            state.defaultProfileId = resolvedId;
+            this.writeCustom(state);
+            return this.get(resolvedId);
+        });
     }
     remove(id) {
         if (!id) throw new Error('INVALID_PROFILE_ID');
-        const state = this.readCustom();
-        const idx = state.profiles.findIndex(p => p.id === id);
-        if (idx < 0) {
-            if (BUILTIN_PROFILES.some(p => p.id === id)) throw new Error('CANNOT_DELETE_BUILTIN_PROFILE');
-            throw new Error(`PROFILE_NOT_FOUND: ${id}`);
-        }
-        state.profiles.splice(idx, 1);
-        if (state.defaultProfileId === id) state.defaultProfileId = null;
-        this.writeCustom(state);
-        return { ok: true, deletedId: id };
+        return this.withWriteLock(() => {
+            const state = this.readCustomStrict();
+            const idx = state.profiles.findIndex(p => p.id === id);
+            if (idx < 0) {
+                if (BUILTIN_PROFILES.some(p => p.id === id)) throw new Error('CANNOT_DELETE_BUILTIN_PROFILE');
+                throw new Error(`PROFILE_NOT_FOUND: ${id}`);
+            }
+            state.profiles.splice(idx, 1);
+            if (state.defaultProfileId === id) state.defaultProfileId = null;
+            this.writeCustom(state);
+            return { ok: true, deletedId: id };
+        });
     }
     resolveRunConfig(profileId, overrides = {}) {
         const profile = this.get(profileId);

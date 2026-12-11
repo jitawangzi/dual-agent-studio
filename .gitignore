@@ -5,3 +5,4 @@ requirement-discussion.json*
 *.tmp_*
 projects.json
 .studio/
+.studio-instances/

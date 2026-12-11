@@ -39,8 +39,10 @@
           <option value="xlarge">🔤 超大字号</option>
         </select>
         <button id="btnOpenProfiles" class="btn btn-sm btn-secondary" type="button">🎛️ 团队预设</button>
+        <button id="btnNewInstance" class="btn btn-sm btn-secondary" type="button" title="在空闲端口新开一个独立副实例（共享团队预设，独立项目列表与历史记录）">➕ 新开实例</button>
         <button class="btn btn-sm btn-secondary" onclick="openStorageMaintenance()">🗄️ 存储维护</button>
         <button class="btn btn-sm btn-secondary" onclick="openModelManager()">⚙️ 模型字典管理</button>
+        <button id="instanceBadge" class="instance-badge" type="button" title="点击查看与管理所有运行中的实例">主实例</button>
         <div id="statusBadge" class="status-badge idle">
           <span class="status-dot"></span>
           <span id="statusText">就绪 (IDLE)</span>
@@ -1011,6 +1013,24 @@
           <button type="button" id="btnSetDefaultProfile" class="btn btn-sm btn-secondary">★ 设为默认</button>
           <button type="button" class="btn btn-sm btn-secondary" onclick="window.workbenchApp.closeProfileManager()">关闭</button>
           <button type="button" id="btnSaveProfile" class="btn btn-sm btn-primary">💾 保存预设</button>
+        </div>
+      </div>
+    </div>
+    <!-- INSTANCE MANAGER MODAL -->
+    <div id="instanceManagerModal" class="modal-backdrop" style="display: none;">
+      <div class="modal-card" style="max-width: 680px;">
+        <div class="modal-header">
+          <h3>🖥️ 运行中的多实例管理</h3>
+          <button class="modal-close" onclick="window.workbenchApp.closeInstanceManager()">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="wb-meta" style="margin-bottom: 10px;">各实例实时共享同一份团队预设（<code>team-profiles.json</code>），各自独立保存项目列表与历史记录。</p>
+          <div id="instanceListBox" class="inst-list">加载中...</div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btnRefreshInstances" class="btn btn-sm btn-secondary">🔄 刷新列表</button>
+          <button type="button" id="btnModalSpawnInstance" class="btn btn-sm btn-primary">➕ 新开实例</button>
+          <button type="button" class="btn btn-sm btn-secondary" onclick="window.workbenchApp.closeInstanceManager()">关闭</button>
         </div>
       </div>
     </div>

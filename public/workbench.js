@@ -43,6 +43,154 @@
   let lastStageSignature = '';
   let realtimeTimer = null;
   let detectedWorkspaceForCmd = '';
+  let instanceInfo = null;
+  let spawningInstance = false;
+  const baseDocumentTitle = (typeof document !== 'undefined' && document.title) ? document.title : 'Dual-Agent Studio';
+
+  async function loadInstanceInfo() {
+    try {
+      const info = await api('/api/instance');
+      if (!info || typeof info !== 'object' || !info.port) return;
+      instanceInfo = info;
+      const badge = $('instanceBadge');
+      const label = info.isPrimary
+        ? `主实例 :${info.port}`
+        : (String(info.name || '').includes(String(info.port)) ? info.name : `${info.name} :${info.port}`);
+      if (badge) {
+        badge.textContent = label;
+        badge.classList.toggle('secondary', !info.isPrimary);
+        badge.title = [
+          `实例: ${label} (PID ${info.pid || '-'})`,
+          `数据目录（独立历史与项目列表）: ${info.dataDir || ''}`,
+          `团队预设目录（${info.sharedProfiles ? '共享主目录' : '当前目录'}）: ${info.profilesDir || ''}`
+        ].join('\n');
+      }
+      if (typeof document !== 'undefined') {
+        document.title = `[${label}] ${baseDocumentTitle}`;
+      }
+    } catch {}
+  }
+
+  async function spawnNewInstance() {
+    if (spawningInstance) return null;
+    spawningInstance = true;
+    const btns = [$('btnNewInstance'), $('btnModalSpawnInstance')].filter(Boolean);
+    const prevTexts = btns.map(b => b.textContent);
+    for (const b of btns) {
+      b.disabled = true;
+      b.textContent = '⏳ 启动中...';
+    }
+    let popup = null;
+    try {
+      if (typeof window !== 'undefined' && typeof window.open === 'function') {
+        popup = window.open('about:blank', '_blank');
+      }
+    } catch {
+      popup = null;
+    }
+    try {
+      const res = await api('/api/instances/spawn', {});
+      const targetUrl = res.url || `http://localhost:${res.port}`;
+      if (popup && !popup.closed) {
+        popup.location.href = targetUrl;
+        showToast?.(`已启动新实例 ${res.name || `:${res.port}`}（团队预设共享，项目与历史独立）`, 'success', 4500);
+      } else {
+        showToast?.(`新实例已启动：${targetUrl}（浏览器拦截了弹窗，请手动在新标签页打开）`, 'info', 7000);
+      }
+      if ($('instanceManagerModal')?.style?.display === 'flex') {
+        refreshInstanceList();
+      }
+      return res;
+    } catch (err) {
+      try { if (popup && !popup.closed) popup.close(); } catch {}
+      showToast?.(`新开实例失败: ${err.message}`, 'error', 5000);
+      return null;
+    } finally {
+      spawningInstance = false;
+      btns.forEach((b, i) => {
+        b.disabled = false;
+        b.textContent = prevTexts[i] || '➕ 新开实例';
+      });
+    }
+  }
+
+  async function refreshInstanceList() {
+    const box = $('instanceListBox');
+    if (!box) return;
+    box.innerHTML = '<div class="wb-meta">正在探测运行中的实例...</div>';
+    try {
+      const data = await api('/api/instances');
+      const list = Array.isArray(data.instances) ? data.instances : [];
+      const curPort = data.current?.port || instanceInfo?.port;
+      if (!list.length) {
+        box.innerHTML = '<div class="wb-meta">暂无运行中的实例记录</div>';
+        return;
+      }
+      box.innerHTML = list.map(item => {
+        const isCurrent = item.port === curPort;
+        const badgeText = item.isPrimary ? '主实例' : '副实例';
+        const openBtn = isCurrent
+          ? '<span class="wb-meta">当前页面</span>'
+          : `<button type="button" class="btn btn-sm btn-secondary inst-open-btn" data-url="${esc(item.url)}">↗ 打开</button>`;
+        const stopBtn = item.isPrimary
+          ? ''
+          : `<button type="button" class="btn btn-sm btn-danger inst-stop-btn" data-port="${esc(item.port)}">⏹ 关闭</button>`;
+        return `
+          <div class="inst-row ${isCurrent ? 'current' : ''}">
+            <div class="inst-row-info">
+              <div><b>${esc(item.name)}</b> <span class="wb-meta">(${badgeText} · :${esc(item.port)} · PID ${esc(item.pid)})</span></div>
+              <div class="wb-meta inst-path" title="${esc(item.dataDir)}">数据目录: ${esc(item.dataDir)}</div>
+            </div>
+            <div class="inst-row-actions">
+              ${openBtn}
+              ${stopBtn}
+            </div>
+          </div>`;
+      }).join('');
+      box.querySelectorAll('.inst-open-btn').forEach(el => {
+        el.addEventListener('click', () => {
+          if (typeof window !== 'undefined' && typeof window.open === 'function') {
+            window.open(el.dataset.url, '_blank');
+          }
+        });
+      });
+      box.querySelectorAll('.inst-stop-btn').forEach(el => {
+        el.addEventListener('click', async () => {
+          const targetPort = Number(el.dataset.port);
+          el.disabled = true;
+          try {
+            await api('/api/instances/stop', { port: targetPort });
+            showToast?.(`已关闭副实例 :${targetPort}`, 'success', 3500);
+            if (targetPort === curPort) {
+              closeInstanceManager();
+            } else {
+              await refreshInstanceList();
+            }
+          } catch (err) {
+            el.disabled = false;
+            const hint = /WORKFLOW_BUSY/.test(err.message)
+              ? '该副实例正在执行任务，请先在其页面点击停止任务后再关闭。'
+              : err.message;
+            showToast?.(`关闭副实例失败: ${hint}`, 'error', 5000);
+          }
+        });
+      });
+    } catch (err) {
+      box.innerHTML = `<div class="wb-meta">获取实例列表失败: ${esc(err.message)}</div>`;
+    }
+  }
+
+  async function openInstanceManager() {
+    const modal = $('instanceManagerModal');
+    if (!modal) return;
+    modal.style.display = 'flex';
+    await refreshInstanceList();
+  }
+
+  function closeInstanceManager() {
+    const modal = $('instanceManagerModal');
+    if (modal) modal.style.display = 'none';
+  }
 
   async function api(url, body) {
     const res = await fetch(url, body === undefined ? {} : {
@@ -1396,7 +1544,7 @@
   async function openProfileManager() {
     const modal = $('profileModal');
     if (!modal) return;
-    await ensureModelsCatalog(false);
+    await Promise.all([loadProfiles(), ensureModelsCatalog(false)]);
     modal.style.display = 'flex';
     const p = currentProfile();
     editingProfileId = p?.id || null;
@@ -1576,6 +1724,10 @@
     $('btnViewFocus')?.addEventListener('click', () => applyViewMode('focus'));
     $('btnViewExpert')?.addEventListener('click', () => applyViewMode('expert'));
     $('btnOpenProfiles')?.addEventListener('click', openProfileManager);
+    $('btnNewInstance')?.addEventListener('click', spawnNewInstance);
+    $('instanceBadge')?.addEventListener('click', openInstanceManager);
+    $('btnRefreshInstances')?.addEventListener('click', refreshInstanceList);
+    $('btnModalSpawnInstance')?.addEventListener('click', spawnNewInstance);
     $('wbBtnEditProfile')?.addEventListener('click', openProfileManager);
     $('wbProfileSelect')?.addEventListener('change', e => {
       selectedProfileId = e.target.value;
@@ -1611,7 +1763,18 @@
     $('btnProfileTabJson')?.addEventListener('click', () => switchProfileEditorTab('json'));
     $('btnSyncCliModels')?.addEventListener('click', syncCliModelsFromProfileModal);
 
-    await Promise.all([loadProfiles(), ensureModelsCatalog(false)]);
+    await Promise.all([loadProfiles(), ensureModelsCatalog(false), loadInstanceInfo()]);
+    let lastFocusProfileRefresh = 0;
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', () => {
+        const nowTs = Date.now();
+        if (nowTs - lastFocusProfileRefresh < 2000) return;
+        const modal = $('profileModal');
+        if (modal && modal.style && modal.style.display === 'flex') return;
+        lastFocusProfileRefresh = nowTs;
+        loadProfiles();
+      });
+    }
     syncWorkspaceFromLegacy();
     applyViewMode(viewMode);
     selectCard(activeCard);
@@ -1644,6 +1807,11 @@
     onModelsUpdated,
     openProfileManager,
     closeProfileManager,
-    switchProfileEditorTab
+    switchProfileEditorTab,
+    loadInstanceInfo,
+    spawnNewInstance,
+    openInstanceManager,
+    closeInstanceManager,
+    refreshInstanceList
   };
 })();

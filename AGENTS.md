@@ -27,8 +27,9 @@ dual-agent-studio/
 ├── models-config.json             # 引擎-模型系列-思考强度字典
 ├── projects.json                  # 最近打开的工作区列表（运行时生成，已加入 .gitignore）
 ├── package.json                   # npm scripts (start / test / acceptance) 与 bin 入口
-├── start.bat / start.ps1          # Windows 一键启动脚本（未设代理时默认注入 127.0.0.1:10809）
-├── restart.bat / restart.ps1      # Windows 一键重启服务脚本
+├── start.bat / start.ps1          # Windows 主实例启动脚本（3700 已运行时不强杀；未设代理时默认注入 127.0.0.1:10809）
+├── start-instance.bat / .ps1      # Windows 多实例启动脚本（自动顺延 3701+，支持 -Port/-Name/-Watch）
+├── restart.bat / restart.ps1      # Windows 一键强制重启主实例（3700）脚本
 ├── bin/
 │   ├── studio-cli.js              # 零依赖 CLI（profiles / discuss / approve / review / repair / loop / status / stop）
 │   └── studio-mcp.js              # 零依赖 Stdio MCP Server（8 个工具，供外部主 Agent 直接调用）
@@ -44,6 +45,7 @@ dual-agent-studio/
 │   ├── provider-adapters.ps1      # 各 CLI 适配实现（含 mock 仿真引擎）
 │   ├── run-store.js               # 原子 JSON 持久化（atomicJson）、计划/运行/审核/讨论存储
 │   ├── runtime-guard.js           # 跨实例运行时文件锁与孤儿进程防冲突
+│   ├── instance-manager.js        # 多实例槽位锁（server.pid.json）、双栈端口探测、后台拉起与安全关闭
 │   ├── execution-budget.js        # 调用次数与活跃时长硬预算控制
 │   ├── call-ledger.js             # 每次模型调用的审计账本
 │   ├── audit-config.js            # 审核与讨论可用 Provider 能力白名单（注意：audit 与 planning 列表有独立单测校验）
@@ -61,6 +63,7 @@ dual-agent-studio/
 │   ├── browser-acceptance.cjs     # 基于本机 Chrome + playwright-core 的真浏览器端到端验收（32–35 项检查，含可选存储迁移分支）
 │   └── run-all-tests.ps1          # PowerShell 辅助测试入口
 └── tests/
+    ├── multi-instance.tests.js        # 多实例槽位互斥、并发 spawn、共享团队预设写锁、安全关闭与启动脚本测试
     ├── streamlined-workflow.tests.js  # TeamProfiles / 收敛讨论 / 严重度门槛 / git-diff / quickRepair / CLI / MCP / Workbench UI
     ├── frontend-contract.tests.js     # 前端强制 DOM ID、全局函数挂载与禁用原生 alert() 契约校验
     └── *.tests.js / *.tests.ps1       # 60+ 套引擎、API、UI、容错与协议自动化测试
@@ -71,7 +74,7 @@ dual-agent-studio/
 ## 3. 核心业务流与关键状态机
 
 ### 3.1 统一团队预设（`engine/team-profiles.js`）
-- 持久化于 `<STUDIO_DATA_DIR>/team-profiles.json`，内置 4 套预设（`heterogeneous-default`、`strict-multi-review`、`fast-autopilot`、`mock-demo`）。
+- 持久化于 `<STUDIO_PROFILES_DIR>/team-profiles.json`（未设置 `STUDIO_PROFILES_DIR` 时默认等于 `<STUDIO_DATA_DIR>`），内置 4 套预设（`heterogeneous-default`、`strict-multi-review`、`fast-autopilot`、`mock-demo`）；写路径使用跨进程锁（`team-profiles.json.lock`）和严格读取（`readCustomStrict`），防止并发覆盖或读取异常清空已有自定义预设。
 - `TeamProfiles.get(id)` 在 `id` 为 `'default'` 或省略时解析用户通过 `POST /api/profiles/default` 指定的默认预设；但 **HTTP REST 接口（`/api/planning`、`/api/audits`、`/api/runs`、`quick-approve`、`quick-repair`）仅在请求体显式传入 `profileId`（如 `profileId: 'default'` 或具体预设 ID）时才会套用团队预设**，省略 `profileId` 则保持旧版裸配置参数兼容。
 - 关键配置：`dev`、`reviewer`、`planners`、`auditors`、`loopDefaults`（`maxRounds`、`cleanRoundsRequired`、`blockingSeverities`、`allowNoTestGate`、`reviewMode`、`synthesizeDiscussion`、`auditConcurrency`）。
 
@@ -95,12 +98,18 @@ dual-agent-studio/
   - 设为数组（如 `['CRITICAL', 'HIGH']`）时，仅阻断对应级别问题；非阻断观察项仍记入 `run.bugs`，且在 DEV 提示词中明确区分 `Blocking bugs (MUST fix)` 与 `Non-blocking observations (optional)`。
 - **可选跳过测试门禁（`allowNoTestGate: true`）**：默认严格要求真实测试命令（`REAL_TEST_COMMAND_REQUIRED`）；仅当调用方或预设显式开启 `allowNoTestGate: true` 且无测试命令时跳过测试执行，仍强制执行独立代码审核。
 
+### 3.5 多实例隔离与共享（`engine/instance-manager.js`）
+- **环境变量契约**：`PORT`（端口）、`STUDIO_DATA_DIR`（独立数据目录，副实例默认 `.studio-instances/<端口或实例名>/`，已加入 `.gitignore`）、`STUDIO_PROFILES_DIR`（共享团队预设目录，副实例自动指向主 `.studio/`）、`STUDIO_INSTANCES_DIR`（副实例根目录）、`STUDIO_INSTANCE_NAME`（实例显示名）。
+- **槽位占用与退出码**：`server.js` 启动时先调用 `claimInstanceSlot` 认领 `<STUDIO_DATA_DIR>/server.pid.json`、再绑定端口，监听成功后才执行 `runStartupRecovery()`；端口冲突以退出码 `42`（`EXIT_CODE_PORT_IN_USE`）退出，槽位已被活实例占用以退出码 `43`（`EXIT_CODE_SLOT_IN_USE`）退出，绝不静默以 `0` 退出。
+- **并发与安全关闭**：`spawnInstance` 通过双栈端口探测（`127.0.0.1` + `::1`）和进程内预约集合防止并发 TOCTOU 撞端口；`POST /api/instances/stop` 禁止关闭主实例（`403`）、拒绝关闭执行中任务的副实例（`409 WORKFLOW_BUSY`），空闲关闭时释放 `server.pid.json` 并等待目标进程退出和端口释放。
+
 ---
 
 ## 4. 核心 REST API 速查（`server.js`）
 
 | 模块 | 关键接口 |
 | :--- | :--- |
+| 多实例管理 | `GET /api/instance`、`GET /api/instances`、`POST /api/instances/spawn`、`POST /api/instances/stop`、`POST /api/instance/shutdown` |
 | 团队预设 | `GET /api/profiles`、`POST /api/profiles`、`POST /api/profiles/default`、`POST /api/profiles/delete` |
 | 工作区探测 | `GET /api/workspace-changes?workspace=...`、`POST /api/detect-workspace`、`GET /api/diff?workspace=...` |
 | 方案讨论 | `GET/POST /api/planning`、`POST /api/planning/:id/quick-approve`、`POST /api/planning/:id/preview`、`POST /api/planning/:id/approve`、`POST /api/planning/:id/retry` |
@@ -136,7 +145,7 @@ dual-agent-studio/
 
 ```powershell
 # 1. 快速回归（修改核心流/前端/CLI/MCP 后优先跑，约 20–30 秒）
-node --check server.js && node --check public/workbench.js && node tests/frontend-contract.tests.js && node --test tests/streamlined-workflow.tests.js tests/planning-workflow.tests.js tests/planning-api.tests.js tests/planning-ui.tests.js tests/workflow.tests.js tests/workflow-api.tests.js tests/audit-workflow.tests.js tests/audit-api.tests.js tests/audit-ui.tests.js && node tests/server.tests.js
+node --check server.js && node --check engine/instance-manager.js && node --check public/workbench.js && node tests/frontend-contract.tests.js && node --test tests/multi-instance.tests.js tests/streamlined-workflow.tests.js tests/planning-workflow.tests.js tests/planning-api.tests.js tests/planning-ui.tests.js tests/workflow.tests.js tests/workflow-api.tests.js tests/audit-workflow.tests.js tests/audit-api.tests.js tests/audit-ui.tests.js && node tests/server.tests.js
 
 # 2. 全量自动化测试（700+ Node 用例 + Server/Contract + 3 套 PowerShell 套件）
 npm test
